@@ -12,7 +12,7 @@ use solidcore::boolean::api_brep::boolean_union;
 use solidcore::kernel::Kernel;
 use solidcore::math::Point3;
 use solidcore::primitive::api_primitives::create_box;
-use solidcore_convert::brep::to_record;
+use solidcore_convert::brep::{to_order, to_record};
 
 /// Two unit boxes touching along one edge (the line x = y = 1): one body, its shared edge one
 /// kernel edge with four uses, two record edges.
@@ -22,8 +22,11 @@ fn an_edge_solids_touch_along_is_two_pieces() {
     let a = create_box(&mut k, Point3::ZERO, 1.0, 1.0, 1.0).unwrap();
     let c = create_box(&mut k, Point3::new(1.0, 1.0, 0.0), 1.0, 1.0, 1.0).unwrap();
     let mut b = boolean_union(&mut k, a, c).unwrap();
+    let projected = to_order(&b).unwrap();
     let (record, order) = to_record(&mut k, &mut b).unwrap();
+    assert_eq!(projected, order);
     let pieces = order.pieces(&record).unwrap();
+    assert_eq!(projected.pieces(&record).unwrap(), pieces);
     assert_eq!(pieces.len(), 2, "{pieces:?}");
     assert_eq!(pieces[0].kernel, pieces[1].kernel);
     assert_ne!(pieces[0].edge, pieces[1].edge);

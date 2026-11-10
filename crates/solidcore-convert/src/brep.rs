@@ -709,4 +709,4 @@ pub fn recognised(
 }
 
 mod record;
-pub use record::to_record;
+pub use record::{to_order, to_record};

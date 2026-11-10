@@ -18,7 +18,7 @@ use solidcore::primitive::api_primitives as primitives;
 use solidcore::topology::brep::p2::is_manifold_solid;
 use solidcore::topology::brep::validation::{check_brep, CheckLevel};
 use solidcore::{Brep, Vec3};
-use solidcore_convert::brep::{to_kernel, to_record, Order, Unsupported};
+use solidcore_convert::brep::{to_kernel, to_order, to_record, Order, Unsupported};
 use solidcore_record::brep::{
     Brep as Record, Curve, Curve2, Edge, EdgeUseRef, Face, Loop, OrientedEdge, OrientedFace,
     Region, Shell, Surface, Vertex, VERSION,
@@ -304,8 +304,13 @@ fn every_primitive_goes_round_unchanged() {
     for (name, make, kinds) in makers {
         let mut k = kernel();
         let mut b = make(&mut k, o);
+        let projected = to_order(&b).unwrap();
         let v0 = volume(&k, &mut b);
         let (r, order) = to_record(&mut k, &mut b).unwrap();
+        assert_eq!(
+            projected, order,
+            "{name}: primitive seams and poles retain their indices"
+        );
         r.validate_built().unwrap_or_else(|e| panic!("{name}: {e}"));
         order_is_total(&order, &r, &b);
         for f in &r.faces {
@@ -492,8 +497,13 @@ fn an_untrusted_record_is_healed_into_the_same_body() {
 /// A body goes to the record, validates, comes back to the kernel as the same body (counts,
 /// volume, valid) and gives the same record again. Returns the record and the body back.
 fn round_trip(k: &mut Kernel, name: &str, b: &mut Brep) -> (Record, Brep) {
+    let projected = to_order(b).unwrap_or_else(|e| panic!("{name}: {e}"));
     let v0 = volume(k, b);
     let (r, order) = to_record(k, b).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(
+        projected, order,
+        "{name}: topology-only selections use record indices"
+    );
     r.validate_built().unwrap_or_else(|e| panic!("{name}: {e}"));
     order_is_total(&order, &r, b);
     let (mut back, back_order) = to_kernel(k, &r, true).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -508,6 +518,51 @@ fn round_trip(k: &mut Kernel, name: &str, b: &mut Brep) -> (Record, Brep) {
 
 fn boxed(k: &mut Kernel, o: [f64; 3], s: f64) -> Brep {
     primitives::create_box(k, Vec3::new(o[0], o[1], o[2]), s, s, s).unwrap()
+}
+
+/// Signed plane scales and a reflected body must still index the same loop traversal.
+#[test]
+fn signed_and_reflected_planes_keep_their_canonical_order() {
+    use solidcore::geom::axis2_placement::Axis2Placement;
+    use solidcore::math::Vec2;
+    use solidcore::surface::face_surface::record_normal_agrees;
+    use solidcore::surface::plane::Plane;
+    use solidcore::surface::surface::{Surface as KernelSurface, SurfaceKind};
+    use solidcore::topology::brep::mirror::mirror;
+
+    let mut k = kernel();
+    let mut body = boxed(&mut k, [0.0; 3], 2.0);
+    mirror(&mut k, &mut body, &Axis2Placement::IDENTITY).unwrap();
+    let f = body.face_list()[0];
+    let surface = body.face(f).unwrap().surface.as_ref().unwrap();
+    let SurfaceKind::Plane(plane) = surface.kind() else {
+        panic!("the reflected box has planar faces");
+    };
+    let placement = plane.position();
+    let scale = plane.uv_scale();
+    let signed = KernelSurface::from(Plane::new(
+        placement.origin(),
+        -placement.x_axis(),
+        placement.y_axis(),
+        Vec2::new(-scale.x, scale.y),
+        &plane.step_uv_domain(),
+    ));
+    assert!(!record_normal_agrees(&signed).unwrap());
+    body.face_mut(f).unwrap().surface = Some(signed);
+    let projected = to_order(&body).unwrap();
+    let (_, full) = to_record(&mut k, &mut body).unwrap();
+    assert_eq!(projected, full);
+}
+
+/// A usable topology order cannot turn a missing geometry payload into a successful export.
+#[test]
+fn order_does_not_certify_missing_curve_geometry() {
+    let mut k = kernel();
+    let mut body = boxed(&mut k, [0.0; 3], 2.0);
+    let edge = body.edge_list()[0];
+    body.edge_mut(edge).unwrap().curve = None;
+    assert!(to_order(&body).is_ok());
+    assert!(to_record(&mut k, &mut body).is_err());
 }
 
 /// A box with a cubic void: the void is a bounded region of its own, its shell listed by the
@@ -617,6 +672,7 @@ fn analytic_records_carry_labels_on_their_forms() {
 /// own trims: on the square sheet, the very lines its record had.
 #[test]
 fn bare_uses_come_back_with_the_kernels_trims() {
+    use solidcore::topology::edgeuse::p1::uv_trim_curve_pointer;
     use solidcore_convert::brep::to_kernel_with_bare_uses;
     let mut k = kernel();
     let r = square(3.0);
@@ -632,7 +688,22 @@ fn bare_uses_come_back_with_the_kernels_trims() {
     }
     let bare: Vec<(u32, u32, u32)> = (0..4).map(|p| (0, 0, p)).collect();
     let (mut b, _) = to_kernel_with_bare_uses(&mut k, &placeholder, true, &bare).unwrap();
-    let (back, _) = to_record(&mut k, &mut b).unwrap();
+    let uses = solidcore::topology::brep::p2::edgeuses(&b, None).unwrap();
+    let bare_count = |body: &Brep| {
+        uses.iter()
+            .filter(|&&eu| uv_trim_curve_pointer(body, eu).unwrap().is_none())
+            .count()
+    };
+    let before = bare_count(&b);
+    assert!(before > 0);
+    let projected = to_order(&b).unwrap();
+    assert_eq!(
+        bare_count(&b),
+        before,
+        "topology inspection does not fit UV trims"
+    );
+    let (back, order) = to_record(&mut k, &mut b).unwrap();
+    assert_eq!(projected, order);
     assert_eq!(back.faces[0].loops, r.faces[0].loops);
     let mut unsorted = bare.clone();
     unsorted.reverse();

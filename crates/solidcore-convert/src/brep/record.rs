@@ -32,9 +32,8 @@ use std::collections::HashMap;
 
 use solidcore::curve::from_parameters::{intersection_tolerance, record_of, record_trim};
 use solidcore::geom::attribute::{AttributeStore, ObjectKey};
-use solidcore::geom::extent1d::Extent1d;
 use solidcore::kernel::Kernel;
-use solidcore::surface::face_surface::record_face;
+use solidcore::surface::face_surface::{record_face, record_normal_agrees};
 use solidcore::topology::brep::p1 as bl;
 use solidcore::topology::brep_data::{BrepData, NO_OBJECT, UNDEF_ULONG};
 use solidcore::topology::brep_data_write::FromBrepEnv;
@@ -60,18 +59,20 @@ fn data_index(x: u64) -> R<usize> {
     usize::try_from(x).map_err(|_| Unsupported::Invalid("data index"))
 }
 
-/// One face before renumbering: its record geometry, loops relative to the record's normal as
-/// (edge, forward), and each use's pcurve and data edgeuse.
-#[derive(Clone)]
+/// One face before renumbering, with loops relative to the record's normal.
 struct Face {
-    surface: r::Surface,
-    nurbs: Option<r::Surface>,
-    domain: [[f64; 2]; 2],
     agrees: bool,
     loops: Vec<Loop>,
     /// The data edgeuse of each use, loop by loop as `loops` (none for a vertex loop).
     records: Vec<Vec<usize>>,
-    /// Each use's pcurve, loop by loop as `loops`.
+}
+
+struct FaceGeometry {
+    surface: r::Surface,
+    nurbs: Option<r::Surface>,
+    domain: [[f64; 2]; 2],
+    scale: [f64; 2],
+    /// Each use's pcurve, loop by loop as the face's loops.
     pcurves: Vec<Vec<r::Curve2>>,
 }
 
@@ -84,10 +85,20 @@ enum Loop {
 /// One edge before renumbering.
 #[derive(Clone)]
 struct Edge {
+    vertices: [u32; 2],
+}
+
+struct EdgeGeometry {
     curve: r::Curve,
     nurbs: Option<r::Curve>,
     interval: [f64; 2],
-    vertices: [u32; 2],
+}
+
+/// Geometry stays in source order. Canonical aliases reuse the same source geometry.
+struct RecordGeometry {
+    edges: Vec<EdgeGeometry>,
+    faces: Vec<FaceGeometry>,
+    tolerances: Tolerances,
 }
 
 /// The kernel's body as the record, in canonical order, and the kernel entity each record
@@ -107,7 +118,23 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
         }
         eu3::get_or_create_uv_trim_curve(k, b, eu, false, false, true)?.status?;
     }
-    let b: &Brep = b;
+    let (record, order) = project(b, Some(k))?;
+    Ok((
+        record.ok_or(Unsupported::Invalid("missing record geometry"))?,
+        order,
+    ))
+}
+
+/// The topology-only canonical order. Geometry export can still refuse a body with this order.
+///
+/// # Errors
+///
+/// The topology traversals and canonical ordering refusals of [`to_record`].
+pub fn to_order(b: &Brep) -> R<Order> {
+    project(b, None).map(|(_, order)| order)
+}
+
+fn project(b: &Brep, geometry_kernel: Option<&Kernel>) -> R<(Option<r::Brep>, Order)> {
     let store = AttributeStore::default();
     let records = NotifyRecords::new();
     let env = FromBrepEnv {
@@ -118,7 +145,11 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
         uv_curve_key: &|_: EdgeuseId| ObjectKey(0),
         surface_key: &|_: FaceId| ObjectKey(0),
     };
-    let bd = BrepData::from_brep(b, &env, &mut Vec::new())?;
+    let bd = if geometry_kernel.is_some() {
+        BrepData::from_brep(b, &env, &mut Vec::new())?
+    } else {
+        BrepData::topology_from_brep(b, &env)?
+    };
     let face_ids = bl::faces(b, None)?;
     let edge_ids = bl::edges(b, None)?;
     let vertex_ids = bl::vertices(b, None)?;
@@ -133,27 +164,36 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
     if bd.edgeuses.iter().any(|u| u.eu_type != 0) {
         return Err(Unsupported::NotYet("wire edges"));
     }
-    let tolerances = tolerances(b, &edge_ids, &vertex_ids)?;
+    let mut geometry = geometry_kernel
+        .map(|_| {
+            Ok::<_, Unsupported>(RecordGeometry {
+                edges: Vec::new(),
+                faces: Vec::new(),
+                tolerances: tolerances(b, &edge_ids, &vertex_ids)?,
+            })
+        })
+        .transpose()?;
 
-    // Edges along their records' parameters.
     let mut edges = Vec::new();
-    let mut kernel_intervals = Vec::new();
     for (i, ed) in bd.edges.iter().enumerate() {
-        let curve = edge::curve(b, *at(&edge_ids, i)?)?
-            .ok_or(Unsupported::Invalid("an edge without a curve"))?;
-        let made = record_of(k, curve, &ed.interval)?;
+        if let (Some(k), Some(geometry)) = (geometry_kernel, &mut geometry) {
+            let curve = edge::curve(b, *at(&edge_ids, i)?)?
+                .ok_or(Unsupported::Invalid("an edge without a curve"))?;
+            let made = record_of(k, curve, &ed.interval)?;
+            geometry.edges.push(EdgeGeometry {
+                curve: crate::record_curve(made.curve)?,
+                nurbs: made.nurbs.map(crate::record_curve).transpose()?,
+                interval: made.interval,
+            });
+        }
         let vertex = |v: u64| -> R<u32> {
             let v = data_index(v)?;
             at(&vertex_ids, v)?;
             index(v)
         };
         edges.push(Edge {
-            curve: crate::record_curve(made.curve)?,
-            nurbs: made.nurbs.map(crate::record_curve).transpose()?,
-            interval: made.interval,
             vertices: [vertex(ed.start_vertex)?, vertex(ed.end_vertex)?],
         });
-        kernel_intervals.push(ed.interval);
     }
 
     // Faces: loops as the kernel keeps them, turned over where its normal is not the record's.
@@ -165,15 +205,25 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
             .surface
             .as_ref()
             .ok_or(Unsupported::Invalid("a face without a surface"))?;
-        let made = record_face(k, surface, &fd.uv_domain)?;
+        let (agrees, mut face_geometry) = if let Some(k) = geometry_kernel {
+            let made = record_face(k, surface, &fd.uv_domain)?;
+            (
+                made.agrees,
+                Some(FaceGeometry {
+                    surface: crate::record_surface(made.surface)?,
+                    nurbs: made.nurbs.map(crate::record_surface).transpose()?,
+                    domain: made.domain,
+                    scale: made.scale,
+                    pcurves: Vec::new(),
+                }),
+            )
+        } else {
+            (record_normal_agrees(surface)?, None)
+        };
         let mut face = Face {
-            surface: crate::record_surface(made.surface)?,
-            nurbs: made.nurbs.map(crate::record_surface).transpose()?,
-            domain: made.domain,
-            agrees: made.agrees,
+            agrees,
             loops: Vec::new(),
             records: Vec::new(),
-            pcurves: Vec::new(),
         };
         for l in 0..fd.num_loops {
             let ld = at(&bd.loops, data_index(fd.start_loop.saturating_add(l))?)?;
@@ -185,7 +235,9 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
                 at(&vertex_ids, v)?;
                 face.loops.push(Loop::Vertex(index(v)?));
                 face.records.push(Vec::new());
-                face.pcurves.push(Vec::new());
+                if let Some(geometry) = &mut face_geometry {
+                    geometry.pcurves.push(Vec::new());
+                }
                 continue;
             }
             if ld.loop_type != 0 || ld.num_eu == 0 {
@@ -198,20 +250,28 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
                 let u = data_index(ld.start_eu.saturating_add(j))?;
                 let ud = at(&bd.edgeuses, u)?;
                 let e = data_index(ud.edge)?;
-                let edge = at(&edges, e)?;
-                if ud.uv_curve == NO_OBJECT {
-                    return Err(Unsupported::Invalid("an edgeuse without its UV trim"));
+                at(&edges, e)?;
+                if let (Some(k), Some(face_geometry), Some(geometry)) =
+                    (geometry_kernel, &face_geometry, &geometry)
+                {
+                    let edge_geometry = at(&geometry.edges, e)?;
+                    if ud.uv_curve == NO_OBJECT {
+                        return Err(Unsupported::Invalid("an edgeuse without its UV trim"));
+                    }
+                    let trim = &at(&bd.uv_curves, data_index(ud.uv_curve)?)?.object;
+                    let from = &at(&bd.edges, e)?.interval;
+                    let pcurve =
+                        record_trim(k, trim, from, edge_geometry.interval, face_geometry.scale)?;
+                    pcs.push(crate::record_curve2(pcurve));
                 }
-                let trim = &at(&bd.uv_curves, data_index(ud.uv_curve)?)?.object;
-                let from: &Extent1d = at(&kernel_intervals, e)?;
-                let pcurve = record_trim(k, trim, from, edge.interval, made.scale)?;
                 uses.push((index(e)?, ud.orientation == 1));
                 recs.push(u);
-                pcs.push(crate::record_curve2(pcurve));
             }
             face.loops.push(Loop::Edges(uses));
             face.records.push(recs);
-            face.pcurves.push(pcs);
+            if let Some(geometry) = &mut face_geometry {
+                geometry.pcurves.push(pcs);
+            }
         }
         if !face.agrees {
             for l in &mut face.loops {
@@ -223,7 +283,12 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
                 }
             }
             face.records.iter_mut().for_each(|r| r.reverse());
-            face.pcurves.iter_mut().for_each(|p| p.reverse());
+            if let Some(geometry) = &mut face_geometry {
+                geometry.pcurves.iter_mut().for_each(|p| p.reverse());
+            }
+        }
+        if let (Some(geometry), Some(face_geometry)) = (&mut geometry, face_geometry) {
+            geometry.faces.push(face_geometry);
         }
         faces.push(face);
     }
@@ -387,7 +452,7 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
         regions,
         radial,
     };
-    let (brep, order) = canonical(parts, bd.vertices.len(), &bd, &tolerances)?;
+    let (brep, order) = canonical(parts, bd.vertices.len(), &bd, geometry.as_ref())?;
     let kernel = Order {
         faces: order
             .faces
@@ -723,8 +788,8 @@ fn canonical(
     parts: Parts,
     n_vertices: usize,
     bd: &BrepData,
-    tolerances: &Tolerances,
-) -> R<(r::Brep, Sources)> {
+    geometry: Option<&RecordGeometry>,
+) -> R<(Option<r::Brep>, Sources)> {
     let Parts {
         mut faces,
         mut edges,
@@ -835,6 +900,23 @@ fn canonical(
     if vertex_order.len() != n_vertices {
         return Err(Unsupported::NotYet("vertices no edge or vertex loop uses"));
     }
+    let sources = || -> R<Sources> {
+        Ok(Sources {
+            faces: face_order.iter().map(|&f| f as usize).collect(),
+            edges: edge_order
+                .iter()
+                .map(|&e| at(&edge_source, e as usize).copied())
+                .collect::<R<_>>()?,
+            vertices: vertex_order
+                .iter()
+                .map(|&v| at(&vertex_source, v as usize).copied())
+                .collect::<R<_>>()?,
+        })
+    };
+    let Some(geometry) = geometry else {
+        return Ok((None, sources()?));
+    };
+    let tolerances = &geometry.tolerances;
     let edge_id = |e: u32| {
         edge_new
             .get(e as usize)
@@ -845,8 +927,8 @@ fn canonical(
 
     let mut edge_records = Vec::new();
     for ((&e, vertices), uses) in edge_order.iter().zip(edge_vertices).zip(edge_uses) {
-        let edge = edges.get(e as usize).ok_or(Unsupported::Invalid("edge"))?;
         let source = *at(&edge_source, e as usize)?;
+        let edge = at(&geometry.edges, source)?;
         edge_records.push(r::Edge {
             nurbs: edge.nurbs.clone(),
             curve: edge.curve.clone(),
@@ -859,8 +941,9 @@ fn canonical(
     let mut face_records = Vec::new();
     for (fi, &f) in face_order.iter().enumerate() {
         let face = faces.get(f as usize).ok_or(Unsupported::Invalid("face"))?;
+        let geometry = at(&geometry.faces, f as usize)?;
         let mut loops = Vec::new();
-        for (li, (l, pcs)) in face.loops.iter().zip(&face.pcurves).enumerate() {
+        for (li, (l, pcs)) in face.loops.iter().zip(&geometry.pcurves).enumerate() {
             loops.push(match l {
                 Loop::Vertex(_) => r::Loop::Vertex {
                     vertex: *loop_vertices
@@ -884,9 +967,9 @@ fn canonical(
             });
         }
         face_records.push(r::Face {
-            nurbs: face.nurbs.clone(),
-            surface: face.surface.clone(),
-            domain: face.domain,
+            nurbs: geometry.nurbs.clone(),
+            surface: geometry.surface.clone(),
+            domain: geometry.domain,
             loops,
         });
     }
@@ -928,18 +1011,7 @@ fn canonical(
     };
     brep.validate_built()
         .map_err(|e| Unsupported::Invalid(e.0))?;
-    let sources = Sources {
-        faces: face_order.iter().map(|&f| f as usize).collect(),
-        edges: edge_order
-            .iter()
-            .map(|&e| at(&edge_source, e as usize).copied())
-            .collect::<R<_>>()?,
-        vertices: vertex_order
-            .iter()
-            .map(|&v| at(&vertex_source, v as usize).copied())
-            .collect::<R<_>>()?,
-    };
-    Ok((brep, sources))
+    Ok((Some(brep), sources()?))
 }
 
 /// Edges and vertices that solids touching each other share (faces of more than one shell

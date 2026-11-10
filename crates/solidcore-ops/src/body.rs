@@ -20,7 +20,7 @@ use solidcore::topology::face::p2 as face_p2;
 use solidcore::topology::FaceId;
 use solidcore::{Brep, EntityRef, Vec3};
 
-use solidcore_convert::brep::{to_kernel, to_record, Order, Unsupported};
+use solidcore_convert::brep::{to_kernel, to_order, to_record, Order, Unsupported};
 use solidcore_record::brep::Brep as Record;
 
 use crate::error::status;
@@ -279,6 +279,21 @@ impl Body {
             }
             match to_record(kernel, body) {
                 Ok(record) => Ok(Ok(Some(record))),
+                Err(Unsupported::Kernel(error)) => Err(error),
+                Err(error) => Ok(Err(refused(error))),
+            }
+        })?
+    }
+
+    /// Reads the canonical occurrence order without exporting geometry or fitting UV trims.
+    /// Empty bodies have no order. An order does not certify that geometry export will succeed.
+    pub fn inspection_order(&self) -> Result<Option<Order>> {
+        read_body("inspection_order", self, |_, body| {
+            if body.faces().is_empty() {
+                return Ok(Ok(None));
+            }
+            match to_order(body) {
+                Ok(order) => Ok(Ok(Some(order))),
                 Err(Unsupported::Kernel(error)) => Err(error),
                 Err(error) => Ok(Err(refused(error))),
             }

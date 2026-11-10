@@ -337,6 +337,21 @@ pub struct RecordFace {
     pub agrees: bool,
 }
 
+/// Whether the exported face normal agrees with the kernel's loop orientation.
+pub fn record_normal_agrees(surface: &Surface) -> Result<bool> {
+    let SurfaceKind::Plane(plane) = surface.kind() else {
+        return Ok(true);
+    };
+    let scale = plane.uv_scale();
+    if !(scale.x.is_finite() && scale.y.is_finite() && scale.x != 0.0 && scale.y != 0.0) {
+        return Err(SolidError::invalid_input(
+            OP_BACK,
+            "a plane's scale is zero or not finite",
+        ));
+    }
+    Ok((scale.x > 0.0) == (scale.y > 0.0))
+}
+
 /// The record of the kernel's face surface `s` over `uv_domain` (the face's box in the
 /// kernel's parameters), the inverse of [`face_surface`]:
 ///
@@ -376,9 +391,7 @@ pub fn record_face(k: &Kernel, s: &Surface, uv_domain: &Extent2d) -> Result<Reco
         A::check(k, s)?;
         let (o, x, y) = p.position().canonical();
         let sc = p.uv_scale();
-        if !(sc.x.is_finite() && sc.y.is_finite() && sc.x != 0.0 && sc.y != 0.0) {
-            return Err(bad("a plane's scale is zero or not finite"));
-        }
+        let agrees = record_normal_agrees(s)?;
         let scaled = |[a, b]: [f64; 2], by: f64| {
             let (a, b) = (a * by, b * by);
             if a <= b {
@@ -396,7 +409,7 @@ pub fn record_face(k: &Kernel, s: &Surface, uv_domain: &Extent2d) -> Result<Reco
             nurbs: None,
             domain: [scaled(box_[0], sc.x), scaled(box_[1], sc.y)],
             scale: [sc.x, sc.y],
-            agrees: (sc.x > 0.0) == (sc.y > 0.0),
+            agrees,
         });
     }
     let label = match s.kind_with_nurb(k)? {

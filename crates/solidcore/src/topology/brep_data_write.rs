@@ -1251,6 +1251,21 @@ impl BrepData {
         env: &FromBrepEnv<'_>,
         all_attributes: &mut Vec<AttributeHandle>,
     ) -> Result<Self> {
+        Self::flatten_brep(b, env, all_attributes, true)
+    }
+
+    /// Flattens topology using the same indices and radial links as [Self::from_brep].
+    /// The geometry tables are empty and their references are unset.
+    pub fn topology_from_brep(b: &Brep, env: &FromBrepEnv<'_>) -> Result<Self> {
+        Self::flatten_brep(b, env, &mut Vec::new(), false)
+    }
+
+    fn flatten_brep(
+        b: &Brep,
+        env: &FromBrepEnv<'_>,
+        all_attributes: &mut Vec<AttributeHandle>,
+        include_geometry: bool,
+    ) -> Result<Self> {
         let mut attr_map = BTreeSet::new();
         let mut table = AttributeTable {
             store: env.attributes,
@@ -1384,13 +1399,15 @@ impl BrepData {
             }
         };
         let mut surface_index: BTreeMap<FaceId, u64> = BTreeMap::new();
-        for f in surface_owners(b, None, &face_ref)? {
-            let surface = b.face(f)?.surface.as_ref().ok_or_else(null)?;
-            surface_index.insert(f, bd.surfaces.len() as u64);
-            bd.surfaces.push(Keyed {
-                key: (env.surface_key)(f),
-                object: surface.clone_for_evaluation()?,
-            });
+        if include_geometry {
+            for f in surface_owners(b, None, &face_ref)? {
+                let surface = b.face(f)?.surface.as_ref().ok_or_else(null)?;
+                surface_index.insert(f, bd.surfaces.len() as u64);
+                bd.surfaces.push(Keyed {
+                    key: (env.surface_key)(f),
+                    object: surface.clone_for_evaluation()?,
+                });
+            }
         }
 
         // Faces
@@ -1476,15 +1493,16 @@ impl BrepData {
                 ed.eu_type = 0;
                 ed.loop_ = get_map(&map, l.map(EntityRef::Loop));
                 ed.orientation = same(eu1::orientation(b, eu)?);
-                let (uv, slot) = eu1::uv_trim_curve(b, eu)?;
-                if let Some(c) = uv {
-                    ed.uv_curve = bd.uv_curves.len() as u64;
-                    bd.uv_curves.push(Keyed {
-                        key: (env.uv_curve_key)(slot.unwrap_or(eu)),
-                        object: c.clone_for_evaluation()?,
-                    });
-                } else {
-                    ed.uv_curve = NO_OBJECT;
+                ed.uv_curve = NO_OBJECT;
+                if include_geometry {
+                    let (uv, slot) = eu1::uv_trim_curve(b, eu)?;
+                    if let Some(c) = uv {
+                        ed.uv_curve = bd.uv_curves.len() as u64;
+                        bd.uv_curves.push(Keyed {
+                            key: (env.uv_curve_key)(slot.unwrap_or(eu)),
+                            object: c.clone_for_evaluation()?,
+                        });
+                    }
                 }
             }
 
@@ -1522,12 +1540,15 @@ impl BrepData {
 
             // every edge owns its curve: a new 3D curve each
             let edge_rec = b.edge(e)?;
-            let curve = edge_rec.curve.as_ref().ok_or_else(null)?;
-            ed.curve = bd.curves_3d.len() as u64;
-            bd.curves_3d.push(Keyed {
-                key: (env.curve_key)(e),
-                object: curve.clone_for_evaluation()?,
-            });
+            ed.curve = NO_OBJECT;
+            if include_geometry {
+                let curve = edge_rec.curve.as_ref().ok_or_else(null)?;
+                ed.curve = bd.curves_3d.len() as u64;
+                bd.curves_3d.push(Keyed {
+                    key: (env.curve_key)(e),
+                    object: curve.clone_for_evaluation()?,
+                });
+            }
 
             ed.zone_tol_3d = edge_rec.tolerance;
             ed.interval = edge_rec.interval;
