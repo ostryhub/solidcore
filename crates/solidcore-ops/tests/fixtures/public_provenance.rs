@@ -1,9 +1,8 @@
 // Shared by the native ops tests and the isolated LTBL WASM provenance probe.
-use super::solidcore_ops::{
-    Body, BooleanOp,
-    boolean::boolean_pair,
-    provenance::{Entity, FIRST_ID, Provenance},
-};
+use super::solidcore_ops::boolean::boolean_pair;
+use super::solidcore_ops::provenance::FIRST_ID;
+use super::solidcore_ops::provenance::{Entity, Provenance};
+use super::solidcore_ops::{Body, BooleanOp};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Origins(Vec<usize>);
@@ -59,10 +58,9 @@ pub fn attach_read_and_copy() {
         body.provenance(&order, Entity::Edge, 0).unwrap(),
         Some(Origins(vec![2]))
     );
-    assert!(
-        body.set_provenance(&order, Entity::Face, order.faces.len(), Origins(vec![7]))
-            .is_err()
-    );
+    let invalid_face =
+        body.set_provenance(&order, Entity::Face, order.faces.len(), Origins(vec![7]));
+    assert!(invalid_face.is_err());
     let copy = body.copy().unwrap();
     let (_, copy_order) = copy.inspection_record().unwrap().unwrap();
     assert_eq!(
@@ -73,6 +71,30 @@ pub fn attach_read_and_copy() {
         copy.provenance(&copy_order, Entity::Edge, 0).unwrap(),
         Some(Origins(vec![2]))
     );
+
+    // An invalid slot must not commit the earlier edit in the same transaction.
+    let invalid_batch = copy.replace_provenance(
+        &copy_order,
+        vec![
+            (Entity::Face, 0, Some(Origins(vec![9]))),
+            (Entity::Edge, copy_order.edges.len(), None),
+        ],
+    );
+    assert!(invalid_batch.is_err());
+    let data = copy.read_provenance::<Origins>(&copy_order).unwrap();
+    assert_eq!(data.faces[0], Some(Origins(vec![3])));
+    assert_eq!(data.edges[0], Some(Origins(vec![2])));
+    copy.replace_provenance(
+        &copy_order,
+        vec![
+            (Entity::Face, 0, Some(Origins(vec![9]))),
+            (Entity::Edge, 0, None),
+        ],
+    )
+    .unwrap();
+    let data = copy.read_provenance::<Origins>(&copy_order).unwrap();
+    assert_eq!(data.faces[0], Some(Origins(vec![9])));
+    assert_eq!(data.edges[0], None);
 }
 
 pub fn slab_split() {

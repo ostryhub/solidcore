@@ -7,8 +7,9 @@
 //! the kernel's attribute store and calls the application's rule at each event. An application's
 //! construction history is built on it.
 
+use solidcore::geom::attribute::ids;
 use solidcore::geom::attribute::{
-    ids, ApplicationValue, Attribute, AttributeHandlers, AttributeValue, AttributeView, Behavior,
+    ApplicationValue, Attribute, AttributeHandlers, AttributeValue, AttributeView, Behavior,
     ObjectKey, Placement,
 };
 use solidcore::{Brep, EntityRef};
@@ -204,6 +205,10 @@ impl<P: Provenance> AttributeHandlers for Carried<P> {
 #[allow(dead_code)] // the application's handle on it comes with the record's order
 pub(crate) fn attach<P: Provenance>(b: &mut Brep, e: EntityRef, data: P) -> crate::Result<()> {
     take::<P>()?;
+    replace(b, e, Some(data))
+}
+
+fn replace<P: Provenance>(b: &mut Brep, e: EntityRef, data: Option<P>) -> crate::Result<()> {
     let old = b
         .entity_attributes(e)
         .into_iter()
@@ -212,11 +217,13 @@ pub(crate) fn attach<P: Provenance>(b: &mut Brep, e: EntityRef, data: P) -> crat
     if let Some(h) = old {
         b.remove_attribute(e, h).map_err(crate::error::status)?;
     }
-    b.add_attribute(
-        e,
-        Attribute::application(P::ID, Behavior::Copy, Carried(data)),
-    )
-    .map_err(crate::error::status)?;
+    if let Some(data) = data {
+        b.add_attribute(
+            e,
+            Attribute::application(P::ID, Behavior::Copy, Carried(data)),
+        )
+        .map_err(crate::error::status)?;
+    }
     Ok(())
 }
 
@@ -240,6 +247,14 @@ pub enum Entity {
     Edge,
 }
 
+/// A provenance snapshot addressed by canonical record face and edge positions.
+pub struct ProvenanceTable<P> {
+    /// Provenance in record face order.
+    pub faces: Vec<Option<P>>,
+    /// Provenance in record edge order.
+    pub edges: Vec<Option<P>>,
+}
+
 impl Entity {
     fn at(self, order: &crate::Order, index: usize) -> crate::Result<EntityRef> {
         match self {
@@ -251,6 +266,50 @@ impl Entity {
 }
 
 impl crate::Body {
+    /// Replaces or clears the given entries atomically under a single edit snapshot.
+    /// Each native entity may be addressed at most once, even if the order aliases it.
+    pub fn replace_provenance<P: Provenance>(
+        &self,
+        order: &crate::Order,
+        updates: Vec<(Entity, usize, Option<P>)>,
+    ) -> crate::Result<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut addressed = Vec::with_capacity(updates.len());
+        for (entity, index, value) in updates {
+            let target = entity.at(order, index)?;
+            if !seen.insert(target) {
+                return Err(crate::Error::Argument);
+            }
+            addressed.push((target, value));
+        }
+        take::<P>()?;
+        crate::session::with_body("replace_provenance", self, |_, body| {
+            for (target, _) in &addressed {
+                validate(body, *target)?;
+            }
+            for (target, value) in addressed {
+                if let Err(error) = replace(body, target, value) {
+                    return Ok(Err(error));
+                }
+            }
+            Ok(Ok(()))
+        })?
+    }
+
+    /// Reads every face and edge in the supplied order under one session.
+    pub fn read_provenance<P: Provenance>(
+        &self,
+        order: &crate::Order,
+    ) -> crate::Result<ProvenanceTable<P>> {
+        take::<P>()?;
+        crate::session::read_body("read_provenance", self, |_, body| {
+            Ok(Ok(ProvenanceTable {
+                faces: read_all(body, order.faces.iter().copied().map(EntityRef::Face))?,
+                edges: read_all(body, order.edges.iter().copied().map(EntityRef::Edge))?,
+            }))
+        })?
+    }
+
     /// Replaces the provenance carried by a face or edge in this body's order.
     pub fn set_provenance<P: Provenance>(
         &self,
@@ -275,16 +334,28 @@ impl crate::Body {
         let occurrence = entity.at(order, index)?;
         take::<P>()?;
         crate::session::read_body("provenance", self, |_, body| {
-            match occurrence {
-                EntityRef::Face(face) => {
-                    body.face(face)?;
-                }
-                EntityRef::Edge(edge) => {
-                    body.edge(edge)?;
-                }
-                _ => unreachable!("provenance addresses only faces and edges"),
-            }
+            validate(body, occurrence)?;
             Ok(read(body, occurrence))
         })
+    }
+}
+
+fn read_all<P: Provenance>(
+    body: &Brep,
+    entities: impl Iterator<Item = EntityRef>,
+) -> solidcore::Result<Vec<Option<P>>> {
+    entities
+        .map(|entity| {
+            validate(body, entity)?;
+            Ok(read(body, entity))
+        })
+        .collect()
+}
+
+fn validate(body: &Brep, entity: EntityRef) -> solidcore::Result<()> {
+    match entity {
+        EntityRef::Face(face) => body.face(face).map(drop),
+        EntityRef::Edge(edge) => body.edge(edge).map(drop),
+        _ => unreachable!("provenance addresses only faces and edges"),
     }
 }
