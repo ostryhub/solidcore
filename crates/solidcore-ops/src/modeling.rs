@@ -3,7 +3,7 @@
 use solidcore::geom::extent3d::Extent3d;
 use solidcore::mass::integrator::properties::{brep_volume_default, no_unsure_region};
 use solidcore::nurbs::b_spline_curve::BoundingBoxRequest;
-use solidcore::primitive::api_primitives;
+use solidcore::primitive::api_primitives::{self, PrimitiveFaceRoles};
 use solidcore::query::api_queries::brep_bounding_box;
 use solidcore::query::{edge, face};
 use solidcore::topology::brep::{mirror::transform_matrix, p1, p5};
@@ -12,40 +12,78 @@ use solidcore::{Brep, Vec3};
 
 use crate::body::Body;
 use crate::session::{
-    copy_operand, read_body, require_finished, run, run_on, seed_command, with_cached_body,
+    copy_operand, read_body, require_finished, run, run_on, seed_command, with_cached_body, Answer,
 };
 use crate::{Error, Order, Result};
 
 type Bounds = ([f64; 3], [f64; 3]);
 
+impl Answer for (Brep, PrimitiveFaceRoles) {}
+
 impl Body {
     /// Makes a seeded axis-aligned box from validated dimensions.
     pub fn seeded_box(origin: [f64; 3], size: [f64; 3]) -> Result<Self> {
+        Self::seeded_box_with_face_roles(origin, size).map(|(body, _)| body)
+    }
+
+    /// The seeded box and its semantic construction faces.
+    pub fn seeded_box_with_face_roles(
+        origin: [f64; 3],
+        size: [f64; 3],
+    ) -> Result<(Self, PrimitiveFaceRoles)> {
         run("create_box", |kernel| {
             seed_command(kernel);
-            api_primitives::create_box(kernel, vec(origin), size[0], size[1], size[2])
+            api_primitives::create_box_with_face_roles(
+                kernel,
+                vec(origin),
+                size[0],
+                size[1],
+                size[2],
+            )
         })
-        .map(Self::new)
+        .map(|(body, roles)| (Self::new(body), roles))
     }
 
     /// Makes a seeded sphere from a validated center and radius.
     pub fn seeded_sphere(center: [f64; 3], radius: f64) -> Result<Self> {
+        Self::seeded_sphere_with_face_roles(center, radius).map(|(body, _)| body)
+    }
+
+    /// The seeded sphere and its analytic surface face.
+    pub fn seeded_sphere_with_face_roles(
+        center: [f64; 3],
+        radius: f64,
+    ) -> Result<(Self, PrimitiveFaceRoles)> {
         run("create_sphere", |kernel| {
             seed_command(kernel);
-            api_primitives::create_sphere(kernel, vec(center), radius)
+            api_primitives::create_sphere_with_face_roles(kernel, vec(center), radius)
         })
-        .map(Self::new)
+        .map(|(body, roles)| (Self::new(body), roles))
     }
 
     /// Makes and rigidly places a cylinder within one seeded command.
     pub fn placed_cylinder(radius: f64, height: f64, placement: &[[f64; 4]; 4]) -> Result<Self> {
+        Self::placed_cylinder_with_face_roles(radius, height, placement).map(|(body, _)| body)
+    }
+
+    /// The placed cylinder and its semantic side and cap faces.
+    pub fn placed_cylinder_with_face_roles(
+        radius: f64,
+        height: f64,
+        placement: &[[f64; 4]; 4],
+    ) -> Result<(Self, PrimitiveFaceRoles)> {
         run("create_cylinder", |kernel| {
             seed_command(kernel);
-            let mut body = api_primitives::create_cylinder(kernel, vec([0.0; 3]), radius, height)?;
+            let (mut body, roles) = api_primitives::create_cylinder_with_face_roles(
+                kernel,
+                vec([0.0; 3]),
+                radius,
+                height,
+            )?;
             transform_matrix(kernel, &mut body, placement, false)?;
-            Ok(body)
+            Ok((body, roles))
         })
-        .map(Self::new)
+        .map(|(body, roles)| (Self::new(body), roles))
     }
 
     /// Makes and rigidly places a cone. The optional first map reverses a cone whose
@@ -57,9 +95,21 @@ impl Body {
         reverse: Option<&[[f64; 4]; 4]>,
         placement: &[[f64; 4]; 4],
     ) -> Result<Self> {
+        Self::placed_cone_with_face_roles(base_radius, top_radius, height, reverse, placement)
+            .map(|(body, _)| body)
+    }
+
+    /// The placed cone with cap roles in the caller's requested base-to-top direction.
+    pub fn placed_cone_with_face_roles(
+        base_radius: f64,
+        top_radius: f64,
+        height: f64,
+        reverse: Option<&[[f64; 4]; 4]>,
+        placement: &[[f64; 4]; 4],
+    ) -> Result<(Self, PrimitiveFaceRoles)> {
         run("create_cone", |kernel| {
             seed_command(kernel);
-            let mut body = api_primitives::create_cone(
+            let (mut body, mut roles) = api_primitives::create_cone_with_face_roles(
                 kernel,
                 vec([0.0; 3]),
                 base_radius,
@@ -68,11 +118,14 @@ impl Body {
             )?;
             if let Some(reverse) = reverse {
                 transform_matrix(kernel, &mut body, reverse, false)?;
+                if let PrimitiveFaceRoles::Conic { base, top, .. } = &mut roles {
+                    std::mem::swap(base, top);
+                }
             }
             transform_matrix(kernel, &mut body, placement, false)?;
-            Ok(body)
+            Ok((body, roles))
         })
-        .map(Self::new)
+        .map(|(body, roles)| (Self::new(body), roles))
     }
 
     /// Rigidly transforms a copy of this body using a validated placement matrix.

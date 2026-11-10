@@ -74,12 +74,48 @@ use crate::math::EFF_ZERO;
 use crate::nurbs::srf_nurb::EllipticCone;
 use crate::primitive::primitive_creation::model::PrimitiveModel;
 use crate::primitive::primitive_creation::p1::{self, PrimitiveCreation};
+use crate::primitive::primitive_creation::p3::PrimitiveAccess;
 use crate::surface::cone::Cone;
 use crate::surface::plane::Plane;
 use crate::surface::torus::{Torus, TorusOptions};
 use crate::sweep::topology_sweep::access::SweepAccess;
 use crate::topology::brep::p2::ArenaNotifyState;
 use crate::topology::{Brep, EdgeId, FaceId};
+
+/// Faces created in the primitive's construction frame, addressed in the returned B-rep.
+/// An absent role has no face, including a conic cap omitted by the constructor's tolerance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimitiveFaceRoles {
+    /// Six axis-aligned box sides.
+    Box {
+        /// Plane at the minimum X coordinate.
+        min_x: Option<FaceId>,
+        /// Plane at the maximum X coordinate.
+        max_x: Option<FaceId>,
+        /// Plane at the minimum Y coordinate.
+        min_y: Option<FaceId>,
+        /// Plane at the maximum Y coordinate.
+        max_y: Option<FaceId>,
+        /// Plane at the minimum Z coordinate.
+        min_z: Option<FaceId>,
+        /// Plane at the maximum Z coordinate.
+        max_z: Option<FaceId>,
+    },
+    /// A full sphere's single analytic face.
+    Sphere {
+        /// Spherical surface.
+        surface: FaceId,
+    },
+    /// A cylinder, cone or frustum bounded in the construction direction.
+    Conic {
+        /// Analytic lateral surface.
+        side: FaceId,
+        /// Cap at the construction base, if emitted.
+        base: Option<FaceId>,
+        /// Cap at the construction top, if emitted.
+        top: Option<FaceId>,
+    },
+}
 
 const OP_BOX: &str = "primitive::api_primitives::create_box";
 const OP_SPHERE: &str = "primitive::api_primitives::create_sphere";
@@ -206,15 +242,37 @@ pub fn create_box(
     width: f64,
     height: f64,
 ) -> Result<Brep> {
+    create_box_with_face_roles(k, origin, length, width, height).map(|(brep, _)| brep)
+}
+
+/// Creates the same box and returns the exact semantic faces emitted by its constructor.
+pub fn create_box_with_face_roles(
+    k: &mut Kernel,
+    origin: Point3,
+    length: f64,
+    width: f64,
+    height: f64,
+) -> Result<(Brep, PrimitiveFaceRoles)> {
     if !is_positive_dim(length) || !is_positive_dim(width) || !is_positive_dim(height) {
         return Err(SolidError::invalid_input(OP_BOX, "non-positive size"));
     }
     let frame = xy_frame(origin);
     let (mut pc, mut brep) = new_primitive(k)?;
-    pc.create_box(k, &mut brep, length, width, height, &frame)?;
+    let [min_z, max_z, min_x, max_x, min_y, max_y] =
+        pc.create_box_faces(k, &mut brep, length, width, height, &frame)?;
     // (not upstream: the port's cached topology fields, true for the caller)
     brep.refresh_cached_topology();
-    Ok(brep)
+    Ok((
+        brep,
+        PrimitiveFaceRoles::Box {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            min_z,
+            max_z,
+        },
+    ))
 }
 
 /// The solid sphere of `radius` (negative: inside out) centred at `origin`, with poles
@@ -225,10 +283,25 @@ pub fn create_box(
 /// [`SolidError::InvalidInput`] unless the radius is finite and its magnitude above
 /// `SM_EFF_ZERO`; then [`SolidError::Unported`] (`SmBrep::SmBrep`).
 pub fn create_sphere(k: &mut Kernel, origin: Point3, radius: f64) -> Result<Brep> {
+    create_sphere_with_face_roles(k, origin, radius).map(|(brep, _)| brep)
+}
+
+/// Creates the same sphere and returns the exact analytic surface face.
+pub fn create_sphere_with_face_roles(
+    k: &mut Kernel,
+    origin: Point3,
+    radius: f64,
+) -> Result<(Brep, PrimitiveFaceRoles)> {
     if !is_non_zero_radius(radius) {
         return Err(SolidError::invalid_input(OP_SPHERE, "zero radius"));
     }
-    partial_sphere(k, origin, radius, 0.0, 360.0)
+    let frame = xy_frame(origin);
+    let (brep, surface) = PrimitiveModel::build_new(k, |pc, model| {
+        model.with_primitive_brep(PrimitiveModel::MAIN, |k, b| {
+            pc.create_sphere_face(k, b, radius, &frame)
+        })
+    })?;
+    Ok((brep, PrimitiveFaceRoles::Sphere { surface }))
 }
 
 /// The solid cylinder of `radius` from the base circle centred at `origin` to
@@ -240,6 +313,16 @@ pub fn create_sphere(k: &mut Kernel, origin: Point3, radius: f64) -> Result<Brep
 /// [`SolidError::InvalidInput`] unless the radius and height are finite and above
 /// `SM_EFF_ZERO`; those of [`PrimitiveCreation::create_cylinder`].
 pub fn create_cylinder(k: &mut Kernel, origin: Point3, radius: f64, height: f64) -> Result<Brep> {
+    create_cylinder_with_face_roles(k, origin, radius, height).map(|(brep, _)| brep)
+}
+
+/// Creates the same cylinder and returns its side and any emitted caps.
+pub fn create_cylinder_with_face_roles(
+    k: &mut Kernel,
+    origin: Point3,
+    radius: f64,
+    height: f64,
+) -> Result<(Brep, PrimitiveFaceRoles)> {
     if !is_positive_dim(radius) || !is_positive_dim(height) {
         return Err(SolidError::invalid_input(
             OP_CYLINDER_SOLID,
@@ -248,10 +331,10 @@ pub fn create_cylinder(k: &mut Kernel, origin: Point3, radius: f64, height: f64)
     }
     let frame = xy_frame(origin);
     let (mut pc, mut brep) = new_primitive(k)?;
-    pc.create_cylinder(k, &mut brep, height, radius, &frame)?;
+    let (side, base, top) = pc.create_cylinder_faces(k, &mut brep, height, radius, &frame)?;
     // (not upstream: the port's cached topology fields, true for the caller)
     brep.refresh_cached_topology();
-    Ok(brep)
+    Ok((brep, PrimitiveFaceRoles::Conic { side, base, top }))
 }
 
 /// The cylinder surface (no caps) of `radius` about the Z axis through `origin`,
@@ -297,13 +380,32 @@ pub fn create_cone(
     radius_top: f64,
     height: f64,
 ) -> Result<Brep> {
+    create_cone_with_face_roles(k, origin, radius_base, radius_top, height).map(|(brep, _)| brep)
+}
+
+/// Creates the same cone and returns its side and any emitted caps.
+pub fn create_cone_with_face_roles(
+    k: &mut Kernel,
+    origin: Point3,
+    radius_base: f64,
+    radius_top: f64,
+    height: f64,
+) -> Result<(Brep, PrimitiveFaceRoles)> {
     if !cone_dims_valid(radius_base, radius_top, height) {
         return Err(SolidError::invalid_input(
             OP_CONE,
             "invalid cone dimensions",
         ));
     }
-    partial_cone(k, origin, radius_base, radius_top, height, 0.0, 360.0)
+    let frame = xy_frame(origin);
+    let (brep, (side, base, top)) = PrimitiveModel::build_new(k, |pc, model| {
+        let faces = model.with_primitive_brep(PrimitiveModel::MAIN, |k, b| {
+            pc.create_cone_faces(k, b, height, radius_base, radius_top, &frame)
+        })?;
+        model.set_editing(PrimitiveModel::MAIN, false)?;
+        Ok(faces)
+    })?;
+    Ok((brep, PrimitiveFaceRoles::Conic { side, base, top }))
 }
 
 /// The cone surface from the base circle of `radius_base` centred at `origin` to the

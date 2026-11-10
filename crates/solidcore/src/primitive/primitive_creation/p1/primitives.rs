@@ -432,7 +432,8 @@ fn box_faces(
     [length, width, height]: [f64; 3],
     frame: &Axis2Placement,
     propagate: bool,
-) -> Result<()> {
+) -> Result<[Option<FaceId>; 6]> {
+    let mut faces = [None; 6];
     let mut placement = Axis2Placement::new(frame.origin(), frame.x_axis(), frame.y_axis());
     let planes = [
         (frame.x_axis(), frame.y_axis(), length, width, height),
@@ -463,20 +464,22 @@ fn box_faces(
                 let mut plane = Plane::create_canonical(&placement)?;
                 plane.adjust_step_uv_domain(&domain)?;
                 let uv = plane.step_uv_domain();
-                create_face(k, brep, Surface::from(plane), uv)?;
+                faces[index * 2 + side] = Some(create_face_id(k, brep, Surface::from(plane), uv)?);
             } else {
                 let mut plane = Plane::create_canonical(&placement)?;
                 ignore_status(plane.adjust_step_uv_domain(&domain))?;
                 let uv = plane.step_uv_domain();
-                ignore_status(create_face(k, brep, Surface::from(plane), uv))?;
+                faces[index * 2 + side] =
+                    ignored(create_face_id(k, brep, Surface::from(plane), uv))?;
             }
         }
     }
     if propagate {
-        stitch(k, brep)
+        stitch(k, brep)?;
     } else {
-        ignore_status(stitch(k, brep))
+        ignore_status(stitch(k, brep))?;
     }
+    Ok(faces)
 }
 
 impl PrimitiveCreation {
@@ -490,6 +493,19 @@ impl PrimitiveCreation {
         height: f64,
         frame: &Axis2Placement,
     ) -> Result<()> {
+        self.create_box_faces(k, brep, length, width, height, frame)
+            .map(|_| ())
+    }
+
+    pub(crate) fn create_box_faces(
+        &mut self,
+        k: &mut Kernel,
+        brep: &mut Brep,
+        length: f64,
+        width: f64,
+        height: f64,
+        frame: &Axis2Placement,
+    ) -> Result<[Option<FaceId>; 6]> {
         brep.set_editing_enabled(true);
         // (WR-596, opt-in: the fork's `AddBoxFace`, every status returned; editing is
         // turned off again on every way out)
@@ -640,6 +656,19 @@ impl PrimitiveCreation {
         top: f64,
         frame: &Axis2Placement,
     ) -> Result<()> {
+        self.create_cone_faces(k, brep, height, base, top, frame)
+            .map(|_| ())
+    }
+
+    pub(crate) fn create_cone_faces(
+        &mut self,
+        k: &mut Kernel,
+        brep: &mut Brep,
+        height: f64,
+        base: f64,
+        top: f64,
+        frame: &Axis2Placement,
+    ) -> Result<(FaceId, Option<FaceId>, Option<FaceId>)> {
         brep.set_editing_enabled(true);
         let cone = Cone::create_canonical(k, frame, base, top, height, false, false)?;
         self.conic_solid(k, brep, &cone, base, top)
@@ -661,6 +690,18 @@ impl PrimitiveCreation {
         radius: f64,
         frame: &Axis2Placement,
     ) -> Result<()> {
+        self.create_cylinder_faces(k, brep, height, radius, frame)
+            .map(|_| ())
+    }
+
+    pub(crate) fn create_cylinder_faces(
+        &mut self,
+        k: &mut Kernel,
+        brep: &mut Brep,
+        height: f64,
+        radius: f64,
+        frame: &Axis2Placement,
+    ) -> Result<(FaceId, Option<FaceId>, Option<FaceId>)> {
         const OP: &str = "primitive::primitive_creation::p1::create_cylinder";
         // empty entity maps - m_vMapToSame, m_vMapToHigher, m_vMapFromSame, and m_vMapFromLower
         self.init_entity_maps();
@@ -680,10 +721,10 @@ impl PrimitiveCreation {
             Err(_) => return Err(SolidError::sm_err(OP)),
         }
 
-        self.conic_solid(k, brep, &cylinder, radius, radius)?;
+        let faces = self.conic_solid(k, brep, &cylinder, radius, radius)?;
 
         brep.set_editing_enabled(false);
-        Ok(())
+        Ok(faces)
     }
 
     /// `sm_CreateConicSolid`: the face of a bounded cone or cylinder surface and planar
@@ -696,9 +737,9 @@ impl PrimitiveCreation {
         cone: &Cone,
         base: f64,
         top: f64,
-    ) -> Result<()> {
+    ) -> Result<(FaceId, Option<FaceId>, Option<FaceId>)> {
         let domain = cone.rev.base().natural_uv_domain();
-        cone_face(k, brep, cone, domain)?;
+        let side = cone_face(k, brep, cone, domain)?;
         let tolerance = brep.tolerance();
 
         // make base face
@@ -722,7 +763,7 @@ impl PrimitiveCreation {
         if base_face.is_some() || top_face.is_some() {
             stitch(k, brep)?;
         }
-        Ok(())
+        Ok((side, base_face, top_face))
     }
 
     /// Full analytic sphere. Maps clear even if surface creation fails; the
@@ -734,13 +775,23 @@ impl PrimitiveCreation {
         radius: f64,
         frame: &Axis2Placement,
     ) -> Result<()> {
+        self.create_sphere_face(k, brep, radius, frame).map(|_| ())
+    }
+
+    pub(crate) fn create_sphere_face(
+        &mut self,
+        k: &mut Kernel,
+        brep: &mut Brep,
+        radius: f64,
+        frame: &Axis2Placement,
+    ) -> Result<FaceId> {
         self.init_entity_maps();
         let editing = brep.editing_enabled();
         brep.set_editing_enabled(true);
         let result = (|| {
             let surface = sphere_surface(k, frame, radius)?;
             let domain = surface.base().base().natural_uv_domain();
-            sphere_face(k, brep, &surface, domain).map(|_| ())
+            sphere_face(k, brep, &surface, domain)
         })();
         brep.set_editing_enabled(editing);
         result

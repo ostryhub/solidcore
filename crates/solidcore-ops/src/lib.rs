@@ -70,6 +70,7 @@ pub use measure::{
 };
 pub use offset::{draft, offset_faces, offset_sheet, shell, thicken};
 pub use order::Order;
+pub use solidcore::primitive::api_primitives::PrimitiveFaceRoles;
 pub use step_assembly::{placed_bodies, PlacedBody};
 
 #[cfg(test)]
