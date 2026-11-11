@@ -118,7 +118,7 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
         }
         eu3::get_or_create_uv_trim_curve(k, b, eu, false, false, true)?.status?;
     }
-    let (record, order) = project(b, Some(k))?;
+    let (record, order, _) = project(b, Some(k))?;
     Ok((
         record.ok_or(Unsupported::Invalid("missing record geometry"))?,
         order,
@@ -131,10 +131,19 @@ pub fn to_record(k: &mut Kernel, b: &mut Brep) -> R<(r::Brep, Order)> {
 ///
 /// The topology traversals and canonical ordering refusals of [`to_record`].
 pub fn to_order(b: &Brep) -> R<Order> {
-    project(b, None).map(|(_, order)| order)
+    to_order_with_material_region_count(b).map(|(order, _)| order)
 }
 
-fn project(b: &Brep, geometry_kernel: Option<&Kernel>) -> R<(Option<r::Brep>, Order)> {
+/// The topology-only canonical order and number of bounded material regions.
+///
+/// # Errors
+///
+/// The same topology traversal and ordering refusals as [`to_order`].
+pub fn to_order_with_material_region_count(b: &Brep) -> R<(Order, usize)> {
+    project(b, None).map(|(_, order, count)| (order, count))
+}
+
+fn project(b: &Brep, geometry_kernel: Option<&Kernel>) -> R<(Option<r::Brep>, Order, usize)> {
     let store = AttributeStore::default();
     let records = NotifyRecords::new();
     let env = FromBrepEnv {
@@ -444,6 +453,7 @@ fn project(b: &Brep, geometry_kernel: Option<&Kernel>) -> R<(Option<r::Brep>, Or
         .collect();
     let radial = radial(&bd, material_same)?;
 
+    let material_region_count = regions.iter().skip(1).filter(|region| !region.void).count();
     let parts = Parts {
         faces,
         edges,
@@ -470,7 +480,7 @@ fn project(b: &Brep, geometry_kernel: Option<&Kernel>) -> R<(Option<r::Brep>, Or
             .map(|&v| at(&vertex_ids, v).copied())
             .collect::<R<_>>()?,
     };
-    Ok((brep, kernel))
+    Ok((brep, kernel, material_region_count))
 }
 
 /// The record's tolerances: the body's, and each data edge's and vertex's own.

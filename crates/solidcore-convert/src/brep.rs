@@ -709,4 +709,4 @@ pub fn recognised(
 }
 
 mod record;
-pub use record::{to_order, to_record};
+pub use record::{to_order, to_order_with_material_region_count, to_record};

@@ -20,7 +20,9 @@ use solidcore::topology::face::p2 as face_p2;
 use solidcore::topology::FaceId;
 use solidcore::{Brep, EntityRef, Vec3};
 
-use solidcore_convert::brep::{to_kernel, to_order, to_record, Order, Unsupported};
+use solidcore_convert::brep::{
+    to_kernel, to_order_with_material_region_count, to_record, Order, Unsupported,
+};
 use solidcore_record::brep::Brep as Record;
 
 use crate::error::status;
@@ -288,11 +290,22 @@ impl Body {
     /// Reads the canonical occurrence order without exporting geometry or fitting UV trims.
     /// Empty bodies have no order. An order does not certify that geometry export will succeed.
     pub fn inspection_order(&self) -> Result<Option<Order>> {
+        self.inspection_order_with_material_region_count()
+            .map(|inspection| inspection.map(|(order, _)| order))
+    }
+
+    /// Reads the canonical occurrence order and bounded material region count without
+    /// exporting geometry or fitting UV trims. Empty bodies have no inspection order.
+    ///
+    /// # Errors
+    ///
+    /// The topology traversal and session refusals of [`Self::inspection_order`].
+    pub fn inspection_order_with_material_region_count(&self) -> Result<Option<(Order, usize)>> {
         read_body("inspection_order", self, |_, body| {
             if body.faces().is_empty() {
                 return Ok(Ok(None));
             }
-            match to_order(body) {
+            match to_order_with_material_region_count(body) {
                 Ok(order) => Ok(Ok(Some(order))),
                 Err(Unsupported::Kernel(error)) => Err(error),
                 Err(error) => Ok(Err(refused(error))),
