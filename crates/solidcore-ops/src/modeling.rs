@@ -12,7 +12,7 @@ use solidcore::{Brep, Vec3};
 
 use crate::body::Body;
 use crate::session::{
-    copy_operand, read_body, require_finished, run, run_on, seed_command, with_cached_body, Answer,
+    Answer, copy_operand, read_body, require_finished, run, run_on, seed_command, with_cached_body,
 };
 use crate::{Error, Order, Result};
 
@@ -142,6 +142,46 @@ impl Body {
             }
             Ok(Ok(Self::new(body)))
         })?
+    }
+
+    /// Copies only the selected face and its trims into a sheet and rigidly moves it.
+    /// The source geometry and topology are left intact.
+    pub fn transformed_face(
+        &self,
+        source_face: solidcore::FaceId,
+        matrix: &[[f64; 4]; 4],
+    ) -> Result<Self> {
+        use solidcore::EntityRef;
+        use solidcore::geom::tol::USE_DEFAULT;
+        use solidcore::topology::brep::p2::{CopyNotifyState, copy_source_ref};
+        use solidcore::topology::brep::{p3::new_brep, p7::copy_faces_between_stores};
+        use solidcore::topology::loopuse::notify_ref;
+
+        let sheet = with_cached_body("transform_face", self, |kernel, source| {
+            seed_command(kernel);
+            let mut sheet = new_brep(kernel, USE_DEFAULT, USE_DEFAULT)?;
+            sheet.set_tolerance(source.tolerance());
+            let mut state = CopyNotifyState::with_attributes_of(source, &mut sheet)?;
+            let copied = copy_faces_between_stores(
+                kernel,
+                source,
+                &[source_face],
+                &mut sheet,
+                true,
+                &copy_source_ref,
+                &|face| notify_ref(EntityRef::Face(face)),
+                &mut state.env(None),
+            );
+            state.restore_attributes(source, &mut sheet)?;
+            let (faces, _) = copied?;
+            if faces.len() != 1 {
+                return Err(solidcore::SolidError::null_pointer("transform_face"));
+            }
+            sheet.refresh_cached_topology();
+            transform_matrix(kernel, &mut sheet, matrix, false)?;
+            Ok(sheet)
+        })?;
+        Ok(Self::new(sheet))
     }
 
     /// Unifies the requested topology on a seeded copy. A face-only refinement
