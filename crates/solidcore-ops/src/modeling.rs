@@ -184,6 +184,78 @@ impl Body {
         Ok(Self::new(sheet))
     }
 
+    /// Sweeps a trimmed planar face between two signed levels along a unit direction.
+    /// When no direction is supplied, use the face's outward normal.
+    pub fn extruded_face(
+        &self,
+        source_face: solidcore::FaceId,
+        direction: Option<[f64; 3]>,
+        start: f64,
+        end: f64,
+    ) -> Result<Self> {
+        use solidcore::SolidError;
+        use solidcore::geom::axis2_placement::Axis2Placement;
+        use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+        use solidcore::query::api_queries::face_normal_at_edge;
+        use solidcore::sweep::api_brep::create_linear_sweep;
+        use solidcore::topology::face::{p2 as profile_face, p4};
+
+        let span = end - start;
+        if !start.is_finite() || !span.is_finite() || span <= 0.0 {
+            return Err(Error::Argument);
+        }
+
+        let result = with_cached_body("extrude_face", self, |kernel, source| {
+            seed_command(kernel);
+            let surface = profile_face::surface(source, source_face)?
+                .ok_or_else(|| SolidError::null_pointer("extrude_face"))?;
+            if !surface
+                .is_planar(kernel, profile_face::tolerance(source, source_face)?)?
+                .is_planar
+            {
+                return Err(SolidError::invalid_input(
+                    "extrude_face",
+                    "profile face must be planar",
+                ));
+            }
+            let axis = match direction {
+                Some(direction) => vec(direction).unitize()?,
+                None => {
+                    let edge = *p4::edges(source, source_face, None, false, None)?
+                        .first()
+                        .ok_or_else(|| SolidError::null_pointer("extrude_face"))?;
+                    let faceuse =
+                        crate::measure::outer_faceuse(source, source_face)?.map_err(|_| {
+                            SolidError::invalid_input("extrude_face", "face has no outward side")
+                        })?;
+                    face_normal_at_edge(kernel, source, edge, source_face, faceuse)?
+                        .normal
+                        .value
+                        .unitize()?
+                }
+            };
+            let mut curves = profile_face::create_curves_from_face(
+                kernel,
+                source,
+                source_face,
+                OrientType::Same,
+                true,
+                false,
+            )?
+            .curves_3d
+            .ok_or_else(|| SolidError::null_pointer("extrude_face"))?;
+            if start != 0.0 {
+                let placement = Axis2Placement::new(axis * start, Vec3::X, Vec3::Y);
+                for curve in &mut curves {
+                    curve.transform(kernel, &placement, None)?;
+                }
+            }
+            let curves: Vec<_> = curves.iter().map(Some).collect();
+            create_linear_sweep(kernel, &curves, axis, span, true)
+        })?;
+        Ok(Self::new(result))
+    }
+
     /// Unifies the requested topology on a seeded copy. A face-only refinement
     /// keeps the copied vertices, and an edge-only refinement skips loop vertices.
     pub fn refined_topology(&self, unify_edges: bool, unify_faces: bool) -> Result<Self> {
