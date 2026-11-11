@@ -426,13 +426,22 @@ mod tests;
 /// The caller supplies a finite nonzero distance. The kernel extends convex edges
 /// and merges the result.
 pub fn offset_body(body: &Body, distance: f64) -> Result<Body> {
+    offset_body_with_join(body, distance, true)
+}
+
+/// Offsets a copy of the body, extending convex joins when requested and rounding them otherwise.
+pub fn offset_body_with_join(
+    body: &Body,
+    distance: f64,
+    extend_convex_edges: bool,
+) -> Result<Body> {
     use crate::session::{copy_operand, require_finished, run_on, seed_command};
     use solidcore::offset::offset_executive::p2::{OffsetOptions, offset_brep_simple};
 
     let call = "offset_body";
     let options = OffsetOptions {
         distance,
-        extend_convex_edges: true,
+        extend_convex_edges,
         merge_results: true,
     };
     run_on(call, &[("brep", body)], |kernel| {
