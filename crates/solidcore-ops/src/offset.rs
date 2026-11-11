@@ -422,6 +422,25 @@ pub fn draft(
 #[cfg(test)]
 mod tests;
 
+/// Shells the borrowed body with the full native options and returns a new B-rep.
+pub fn shelled(body: &Body, order: &Order, open: &[usize], options: ShellOptions) -> Result<Body> {
+    use crate::session::{read_body, seed_command};
+
+    if !distance_ok(options.offset.distance) {
+        return Err(Error::Argument);
+    }
+    read_body("SmApiShellBrepFull", body, |kernel, source| {
+        seed_command(kernel);
+        let faces = match faces_of(source, order, open) {
+            Ok(faces) => faces,
+            Err(error) => return Ok(Err(error)),
+        };
+        Ok(shell_brep_simple(kernel, source, options, &faces)
+            .map(Body::new)
+            .map_err(status))
+    })?
+}
+
 /// Applies a full offset to a copy of the borrowed body in a seeded command.
 /// The caller supplies a finite nonzero distance. The kernel extends convex edges
 /// and merges the result.
