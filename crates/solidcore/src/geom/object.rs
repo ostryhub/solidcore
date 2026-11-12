@@ -145,6 +145,19 @@ impl GenerationRole {
     }
 }
 
+/// Positive construction fact connecting keyed native topology occurrences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstructionHistory {
+    /// A source candidate that cannot certify same-kind continuation.
+    Ancestry,
+    /// An exactly retained native occurrence.
+    Identity,
+    /// A same-kind continuation with a changed geometric patch.
+    Modified,
+    /// An occurrence built in a different semantic role from its source.
+    Generated(GenerationRole),
+}
+
 /// The kind of change a notification reports (`SmNotifyOperation`). The
 /// discriminants are the upstream values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

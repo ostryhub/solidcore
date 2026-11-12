@@ -68,10 +68,12 @@ use crate::boolean::merge::p4::{
 };
 use crate::error::offset::OffsetFailure;
 use crate::error::{EntityRef, Failure, Result, SolidError};
+use crate::geom::a_object::notify_constructed;
 use crate::geom::a_object::BooleanOperation;
 use crate::geom::attribute::AttributeStore;
 use crate::geom::context::{with_mark_lock, MarkType, ALL_MARKS};
 use crate::geom::extent2d::Extent2d;
+use crate::geom::object::{ConstructionHistory, GenerationRole};
 use crate::geom::object::{FaceKey, NotifyOperation, ObjectRef};
 use crate::heal::stitch::p1::{BorrowedStitchEdits, DefaultStitchCallback, Stitch};
 use crate::heal::stitch::p2 as stitch;
@@ -340,6 +342,9 @@ pub fn offset_brep(
         notifications.original_key_of,
         notifications.attributes,
     )?;
+    if notifications.attributes.has_operation_history() {
+        executive.offset_face_history = Some(ConstructionHistory::Modified);
+    }
     let original_key = original.key();
     // (not upstream) an offset of a manifold solid is a manifold solid or a refusal (the
     // ops contract, `finish`): upstream hands back, e.g., the loop gaps of a box with three
@@ -1393,6 +1398,14 @@ impl OffsetExecutive {
         self.set_offset_brep(temporary);
         let made = made?;
         let new_face = required(made.face, operation)?;
+        if self.offset_face_history.is_some() {
+            notify_constructed(
+                notifications.attributes,
+                (notifications.original_key_of)(EntityRef::Face(id)),
+                (notifications.result_key_of)(EntityRef::Face(new_face)),
+                ConstructionHistory::Identity,
+            )?;
+        }
         if extended {
             // cpp:1194: Copy notifies the original face with the new result face.
             let mut stores = NotificationStores {
@@ -2049,6 +2062,10 @@ fn run_shell_offset(
     notifications: &mut OffsetNotifications<'_>,
 ) -> Result<Brep> {
     let mut executive = configured_shell_executive(original, options, faces);
+    if notifications.attributes.has_operation_history() {
+        executive.offset_face_history =
+            Some(ConstructionHistory::Generated(GenerationRole::Offset));
+    }
     executive.use_creator_tangency_tol(kernel);
     // Unlike offset_brep, shelling must not collapse ordinary inner statuses.
     executive.do_solid_offset(

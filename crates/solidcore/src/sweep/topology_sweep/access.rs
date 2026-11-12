@@ -102,6 +102,16 @@ pub trait SweepAccess {
     fn kernel(&self, id: BrepId) -> Result<&Kernel>;
     /// Mutable context; B-reps sharing a context must resolve to the same kernel.
     fn kernel_mut(&mut self, id: BrepId) -> Result<&mut Kernel>;
+    /// Records a typed construction relation with the owning B-rep's notification keys.
+    fn record_constructed(
+        &mut self,
+        _source: (BrepId, EntityRef),
+        _target: (BrepId, EntityRef),
+        _relation: crate::geom::object::ConstructionHistory,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Borrow a B-rep with its actual caller context and face identity resolver.
     /// The resolver also covers future face ids allocated by the operation.
     /// `NotifyEnv` borrows persistent notification records and attributes. Context

@@ -35,6 +35,7 @@ use super::{SweepEntity as E, TopologySweep, OP};
 use crate::curve::curve::Curve;
 use crate::error::{ignore_status, passed_on, Result, SolidError};
 use crate::geom::attribute::{tag_ids, TagData};
+use crate::geom::object::{ConstructionHistory, GenerationRole};
 use crate::geom::tol::ZONE_TOL_3D;
 use crate::math::Point3;
 use crate::nurbs::b_spline_surface_n_lib::p2::OrientType;
@@ -484,6 +485,13 @@ impl TopologySweep {
         })?;
         // pStrutC is always NULL: its only assignment is in the upstream #if 0.
         self.set_higher(Some(e(original)), Some(f(built.face)));
+        if self.record_history {
+            a.record_constructed(
+                (original.0, crate::EntityRef::Edge(original.1)),
+                (built.face.0, crate::EntityRef::Face(built.face.1)),
+                ConstructionHistory::Generated(GenerationRole::Side),
+            )?;
+        }
         let owner = |index: usize| required(built.curve_edges.get(index).copied().flatten());
         // `s3DCurves.FindElement(curve)`: MakeFaceWithCurves deleted (and nulled the
         // slot of) a degenerate curve or one coincident with an earlier edge: stale
@@ -662,6 +670,13 @@ impl TopologySweep {
         }
         self.map_vertex_loops(a, original, &built)?;
         self.set_same(Some(f(original)), Some(f(built.face)));
+        if self.record_history {
+            a.record_constructed(
+                (original.0, crate::EntityRef::Face(original.1)),
+                (built.face.0, crate::EntityRef::Face(built.face.1)),
+                ConstructionHistory::Generated(GenerationRole::LastCap),
+            )?;
+        }
         if self.do_tagging {
             let mut tag = required(a.tag(f(original))?)?;
             tag.primary_ordinal = tag.primary_ordinal.wrapping_sub(tag_ids::SWEEP_STEP_DELTA);

@@ -20,7 +20,7 @@ pub use operation_history::{
     HistoryAddress, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow, OperationHistory,
     SplitBranch,
 };
-pub use solidcore::geom::object::GenerationRole;
+pub use solidcore::geom::object::{ConstructionHistory, GenerationRole};
 
 /// An application's provenance data and its rules for the kernel's edits. Each rule returns what
 /// the entity it names carries afterwards: `Some` replaces what it carried (`None` there before
@@ -81,7 +81,7 @@ pub trait Provenance: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stati
     }
 
     /// Construction events are opt-in, independent of ordinary copy behavior.
-    fn generated(&self, _role: GenerationRole, _target: Option<&Self>) -> Option<Self> {
+    fn constructed(&self, _relation: ConstructionHistory, _target: Option<&Self>) -> Option<Self> {
         None
     }
 }
@@ -226,14 +226,18 @@ impl<P: Provenance> AttributeHandlers for Carried<P> {
         Ok(place(view, result, merged))
     }
 
-    fn generated(
+    fn constructed(
         &self,
         view: &AttributeView<'_>,
         to: ObjectKey,
-        role: GenerationRole,
+        relation: ConstructionHistory,
     ) -> solidcore::Result<Vec<Placement>> {
         let target = on::<P>(view, to).map(|(_, value)| value);
-        Ok(place(view, to, self.0.generated(role, target.as_ref())))
+        Ok(place(
+            view,
+            to,
+            self.0.constructed(relation, target.as_ref()),
+        ))
     }
 
     fn coincident(

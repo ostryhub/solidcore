@@ -827,6 +827,14 @@ fn brep_notify(
             ))
         }
     };
+    if operation == NotifyOperation::TrimNoSplitInBrep {
+        crate::geom::a_object::notify_constructed(
+            env.attributes,
+            object,
+            object,
+            crate::geom::object::ConstructionHistory::Modified,
+        )?;
+    }
     ignore_status(brep_notify_call(b, env, operation, data))
 }
 

@@ -81,11 +81,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::boolean::merge::p4::KernelManifoldIntersector;
 use crate::curve::curve::{Curve, CurveKind};
 use crate::error::{ignore_status, ignored, EntityRef, Result, SolidError};
+use crate::geom::a_object::notify_constructed;
 use crate::geom::context::{Context, MarkType};
 use crate::geom::extent1d::Extent1d;
 use crate::geom::extent2d::Extent2d;
 use crate::geom::extent3d::Extent3d;
 use crate::geom::global_solver::{SolutionRequested, SolverOperation};
+use crate::geom::object::{ConstructionHistory, GenerationRole};
 use crate::geom::object::{NotifyOperation, ObjectRef};
 use crate::geom::solution_array::{Solution, SolutionArray};
 use crate::geom::tol::Relation;
@@ -205,6 +207,7 @@ pub struct OffsetExecutive {
     extend_convex_edges: bool,
     merge_results: bool,
     create_offset_solid: bool,
+    pub(super) offset_face_history: Option<ConstructionHistory>,
     shell_faces: Vec<FaceId>,
     offset_brep: Option<Brep>,
     closing_faces: Vec<FaceId>,
@@ -278,6 +281,7 @@ impl OffsetExecutive {
             extend_convex_edges: false,
             merge_results: false,
             create_offset_solid: false,
+            offset_face_history: None,
             shell_faces: Vec::new(),
             offset_brep: None,
             closing_faces: Vec::new(),
@@ -1406,8 +1410,19 @@ impl OffsetExecutive {
             // map origEdge to its offset capFaces
             new_faces.push(new_face);
             self.relate_edge_face(edge, new_face);
+            if self.offset_face_history.is_some() {
+                notify_constructed(
+                    notifications.attributes,
+                    (notifications.key_of)(EntityRef::Edge(edge)),
+                    offset_key_of(EntityRef::Face(new_face)),
+                    ConstructionHistory::Generated(GenerationRole::Side),
+                )?;
+            }
         }
 
+        let history_source = self
+            .offset_face_history
+            .map(|_| (notifications.key_of)(EntityRef::Edge(edge)));
         self.fill_offset_edgeuse_gaps(
             kernel,
             original,
@@ -1415,6 +1430,7 @@ impl OffsetExecutive {
             &synchronized,
             &new_faces,
             &mut notifications.rekey(offset_key_of),
+            history_source,
         )
     }
 
@@ -1466,6 +1482,7 @@ impl OffsetExecutive {
         synchronized: &SynchronizedEdgeuses,
         new_faces: &[FaceId],
         notifications: &mut NotifyState<'_>,
+        history_source: Option<ObjectRef>,
     ) -> Result<()> {
         let first = self.fill_gap_edgeuses_with_state(
             kernel,
@@ -1473,6 +1490,7 @@ impl OffsetExecutive {
             &synchronized.gaps,
             new_faces,
             notifications,
+            history_source,
         );
         let second = self.fill_gap_edgeuses_with_state(
             kernel,
@@ -1480,6 +1498,7 @@ impl OffsetExecutive {
             &synchronized.other_gaps,
             new_faces,
             notifications,
+            history_source,
         );
         let mut problems = false;
         for status in [first, second] {
@@ -1547,6 +1566,7 @@ impl OffsetExecutive {
             gaps,
             candidate_faces,
             &mut NotifyState::from_env(notifications),
+            None,
         )
     }
 
@@ -1557,6 +1577,7 @@ impl OffsetExecutive {
         gaps: &[EdgeuseId],
         candidate_faces: &[FaceId],
         notifications: &mut NotifyState<'_>,
+        history_source: Option<ObjectRef>,
     ) -> Result<()> {
         if gaps.is_empty() {
             return Ok(());
@@ -1651,6 +1672,14 @@ impl OffsetExecutive {
                     notifications,
                 )?;
                 self.relate_edge_face(edge, new_face);
+                if let Some(source) = history_source {
+                    notify_constructed(
+                        notifications.attributes,
+                        source,
+                        (notifications.key_of)(EntityRef::Face(new_face)),
+                        ConstructionHistory::Generated(GenerationRole::Blend),
+                    )?;
+                }
                 // SER(m_vBlendToFaces.RelateToMany(pNewFace, sBlendedFaces)): pairs
                 // before a null face stay related.
                 for &face in &blended_faces {
@@ -2432,6 +2461,14 @@ impl OffsetExecutive {
                 &mut offset_env(notifications, offset_key_of),
             )?;
             let offset_face = required(made.face)?;
+            if let Some(relation) = self.offset_face_history {
+                notify_constructed(
+                    notifications.attributes,
+                    (notifications.key_of)(EntityRef::Face(face_id)),
+                    offset_key_of(EntityRef::Face(offset_face)),
+                    relation,
+                )?;
+            }
             new_faces.push(offset_face);
             // SM_NO_GET_BREP is NULL in the pinned reference; the status is not checked.
             ignore_status(face3::notify(
@@ -2522,6 +2559,14 @@ impl OffsetExecutive {
             Err(_) => return Ok(Vec::new()),
         };
         let new_face = required(made.face)?;
+        if let Some(relation) = self.offset_face_history {
+            notify_constructed(
+                notifications.attributes,
+                (notifications.key_of)(EntityRef::Face(face_id)),
+                offset_key_of(EntityRef::Face(new_face)),
+                relation,
+            )?;
+        }
         // SM_NO_GET_BREP is NULL in the pinned reference; the status is not checked.
         ignore_status(face3::notify(
             original,
@@ -3306,6 +3351,16 @@ fn notify_edge_and_vertices(
     // For Copy, the Edge and Vertex overrides directly delegate to SmTopology;
     // neither traverses uses or invalidates geometry. SM_NO_GET_BREP is NULL in
     // the pinned reference. Distinct key callbacks disambiguate the two arenas.
+    if env.attributes.has_operation_history() {
+        // Matching offset edge uses establishes ancestry. A later edit to the copied
+        // edge does not certify that edge as a continuation of the command input.
+        notify_constructed(
+            env.attributes,
+            (env.key_of)(EntityRef::Edge(old_edge)),
+            offset_key_of(EntityRef::Edge(new_edge)),
+            ConstructionHistory::Ancestry,
+        )?;
+    }
     let mut notify = |old, new| {
         ignore_status(topology::notify(
             env.records,
@@ -4594,6 +4649,7 @@ mod tests {
                 &SynchronizedEdgeuses::default(),
                 &[],
                 state,
+                None,
             )),
             Ok(())
         );
@@ -4621,6 +4677,7 @@ mod tests {
                     &synchronized,
                     &[],
                     state,
+                    None,
                 )
             });
             assert!(matches!(&r, Err(e) if !e.is_unported()), "{r:?}");
@@ -5275,6 +5332,7 @@ mod tests {
                 &[],
                 &[],
                 state,
+                None,
             )
         })
         .unwrap();

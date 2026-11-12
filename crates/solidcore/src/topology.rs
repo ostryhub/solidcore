@@ -1721,6 +1721,39 @@ impl Brep {
             .and_then(|h| self.attributes.get(h))
     }
 
+    /// Records a construction relationship on an occurrence already carrying its source tag.
+    pub fn mark_operation_history(
+        &mut self,
+        occurrence: EntityRef,
+        relation: crate::geom::object::ConstructionHistory,
+    ) -> Result<()> {
+        let key = self.attributed_key(occurrence, "topology::Brep::mark_operation_history")?;
+        let Some(handle) = self
+            .attributes
+            .find_attribute(key, crate::geom::attribute::ids::OPERATION_HISTORY)
+        else {
+            return Ok(());
+        };
+        self.attributes.constructed(handle, key, relation)
+    }
+
+    /// Carries a source history tag onto a newly allocated result occurrence and records its role.
+    pub fn record_new_operation_history(
+        &mut self,
+        source: &Brep,
+        from: EntityRef,
+        to: EntityRef,
+        relation: crate::geom::object::ConstructionHistory,
+    ) -> Result<()> {
+        let Some(attribute) =
+            source.find_attribute(from, crate::geom::attribute::ids::OPERATION_HISTORY)
+        else {
+            return Ok(());
+        };
+        self.add_attribute(to, attribute.make_copy())?;
+        self.mark_operation_history(to, relation)
+    }
+
     /// `SmAObject::GetAttributes`: every attribute of `e` with its handle, in the order
     /// they were added (empty for a dead entity).
     #[must_use]

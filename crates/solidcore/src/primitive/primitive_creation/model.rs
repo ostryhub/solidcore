@@ -318,6 +318,38 @@ impl SweepAccess for PrimitiveModel<'_> {
     fn kernel_mut(&mut self, _: BrepId) -> Result<&mut Kernel> {
         Ok(self.k)
     }
+    fn record_constructed(
+        &mut self,
+        (source_brep, source): (BrepId, EntityRef),
+        (target_brep, target): (BrepId, EntityRef),
+        relation: crate::geom::object::ConstructionHistory,
+    ) -> Result<()> {
+        for id in [source_brep, target_brep] {
+            let brep = self
+                .breps
+                .get_mut(id.index() as usize)
+                .and_then(Option::as_mut)
+                .ok_or_else(|| SolidError::primitive_missing(OP, "the model's B-rep"))?;
+            if brep.attribute_store().has_operation_history() {
+                attributes::adopt(&mut self.attributes, id, brep)?;
+            }
+        }
+        let key = |id, entity| {
+            attributes::model_key(id, entity)
+                .map(|key| ObjectRef {
+                    key,
+                    ..notify_ref(entity)
+                })
+                .ok_or_else(|| SolidError::invalid_input(OP, "history entity has no model key"))
+        };
+        crate::geom::a_object::notify_constructed(
+            &mut self.attributes,
+            key(source_brep, source)?,
+            key(target_brep, target)?,
+            relation,
+        )
+    }
+
     fn with_brep_mut<T>(
         &mut self,
         brep: BrepId,

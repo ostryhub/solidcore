@@ -1433,6 +1433,27 @@ fn editing_stages(
         label_classification(state, intersector, faces, attributes)?;
         return Ok(true);
     }
+    if attributes.has_operation_history() {
+        use crate::geom::a_object::notify_constructed;
+        use crate::geom::object::{ConstructionHistory, ObjectRef};
+
+        // These are the actual faces retained by classification, after imprint and repair.
+        // A face from the other side carries the fact through make_other_faces's keyed copy.
+        for (other, retained) in [(false, &faces.keep), (true, &faces.other_keep)] {
+            for &face in retained {
+                let occurrence = ObjectRef {
+                    type_code: crate::topology::face::p2::TYPE,
+                    key: intersector.object_key(other, MergeEntity::Face(face)),
+                };
+                notify_constructed(
+                    attributes,
+                    occurrence,
+                    occurrence,
+                    ConstructionHistory::Modified,
+                )?;
+            }
+        }
+    }
     let mut keep_wires = Vec::new();
     if !options.cookie_cutter && operation != BooleanOperation::PartialMerge {
         intersector.process_wires(

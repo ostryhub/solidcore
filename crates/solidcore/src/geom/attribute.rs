@@ -661,12 +661,12 @@ pub trait AttributeHandlers: AttributeHandlersBase {
         Ok(vec![Placement::Propagate { on: to }])
     }
 
-    /// A new topology object was built from a source. Ordinary attributes do not propagate.
-    fn generated(
+    /// A topology edit supplies a typed construction fact. Ordinary attributes do not propagate.
+    fn constructed(
         &self,
         view: &AttributeView<'_>,
         to: ObjectKey,
-        role: object::GenerationRole,
+        role: object::ConstructionHistory,
     ) -> Result<Vec<Placement>> {
         let _ = (view, to, role);
         Ok(Vec::new())
@@ -872,7 +872,7 @@ enum AppHandler {
     Split(ObjectKey, ObjectKey, ObjectKey),
     Merge(ObjectKey, ObjectKey, ObjectKey),
     Coincident(ObjectKey, ObjectKey),
-    Generated(ObjectKey, object::GenerationRole),
+    Constructed(ObjectKey, object::ConstructionHistory),
     Copy(ObjectKey, ObjectKey),
     Edit(ObjectKey),
     Destruction(ObjectKey),
@@ -1218,6 +1218,7 @@ fn not_live(operation: &'static str) -> SolidError {
 pub struct AttributeStore {
     /// Attribute slots in creation order; `None` once deleted (never reused).
     slots: Vec<Option<Attribute>>,
+    operation_history_count: usize,
     /// Each object's attribute list, in the order attributes were added.
     lists: BTreeMap<ObjectKey, Vec<AttributeHandle>>,
 }
@@ -1227,6 +1228,12 @@ impl AttributeStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether this store carries any operation-history attributes.
+    #[must_use]
+    pub const fn has_operation_history(&self) -> bool {
+        self.operation_history_count != 0
     }
 
     /// Takes ownership of a new attribute (upstream `new (crContext) Sm...Attribute`).
@@ -1243,6 +1250,9 @@ impl AttributeStore {
                 operation: "geom::attribute::AttributeStore::insert",
                 reason: "attribute store cannot grow",
             })?;
+        if attribute.id == ids::OPERATION_HISTORY {
+            self.operation_history_count += 1;
+        }
         self.slots.push(Some(attribute));
         Ok(AttributeHandle(index))
     }
@@ -1274,8 +1284,10 @@ impl AttributeStore {
 
     /// `delete this`.
     fn free(&mut self, h: AttributeHandle) {
-        if let Some(slot) = self.slots.get_mut(h.index()) {
-            *slot = None;
+        if let Some(attribute) = self.slots.get_mut(h.index()).and_then(Option::take) {
+            if attribute.id == ids::OPERATION_HISTORY {
+                self.operation_history_count -= 1;
+            }
         }
     }
 
@@ -1342,7 +1354,10 @@ impl AttributeStore {
     pub fn destroy(&mut self, h: AttributeHandle) -> Result<()> {
         const OP: &str = "geom::attribute::AttributeStore::destroy";
         let a = self.attr_mut(h, OP)?;
-        a.id = UNDEF_ULONG;
+        let destroyed_id = core::mem::replace(&mut a.id, UNDEF_ULONG);
+        if destroyed_id == ids::OPERATION_HISTORY {
+            self.operation_history_count -= 1;
+        }
         loop {
             let a = self.attr(h, OP)?;
             let Some(&user) = a.users.first() else {
@@ -1530,7 +1545,10 @@ impl AttributeStore {
         }
         for (slot, listed) in self.slots.iter_mut().zip(listed) {
             if !listed {
-                *slot = None;
+                if let Some(attribute) = slot.take() {
+                    self.operation_history_count -=
+                        usize::from(attribute.id == ids::OPERATION_HISTORY);
+                }
             }
         }
     }
@@ -1663,14 +1681,14 @@ impl AttributeStore {
     }
 
     /// Dispatches construction evidence without applying ordinary copy or propagation rules.
-    pub fn generated(
+    pub fn constructed(
         &mut self,
         h: AttributeHandle,
         to: ObjectKey,
-        role: object::GenerationRole,
+        role: object::ConstructionHistory,
     ) -> Result<()> {
-        const OP: &str = "geom::attribute::AttributeStore::generated";
-        self.run_application(h, AppHandler::Generated(to, role), OP)
+        const OP: &str = "geom::attribute::AttributeStore::constructed";
+        self.run_application(h, AppHandler::Constructed(to, role), OP)
             .map(|_| ())
     }
 
@@ -1714,7 +1732,7 @@ impl AttributeStore {
             AppHandler::Split(s, c1, c2) => handlers.split(&view, s, c1, c2)?,
             AppHandler::Merge(o1, o2, m) => handlers.merge(&view, o1, o2, m)?,
             AppHandler::Coincident(from, to) => handlers.coincident(&view, from, to)?,
-            AppHandler::Generated(to, role) => handlers.generated(&view, to, role)?,
+            AppHandler::Constructed(to, role) => handlers.constructed(&view, to, role)?,
             AppHandler::Copy(from, to) => handlers.copy(&view, from, to)?,
             AppHandler::Edit(edited) => handlers.edit(&view, edited)?,
             AppHandler::Destruction(deleted) => handlers.destruction(&view, deleted)?,

@@ -54,7 +54,9 @@ use crate::geom::geom_utility::{
 use crate::kernel::Kernel;
 use crate::math::{max4, Point3, Vec3, EFF_ZERO, EFF_ZERO_SQRT, PI};
 use crate::nurbs::b_spline_curve::p1::BSplineCurve;
-use crate::primitive::primitive_creation::p1::{analytic_rotational_sweep, PrimitiveCreation};
+use crate::primitive::primitive_creation::p1::{
+    analytic_rotational_sweep, LinearSweepHistory, PrimitiveCreation,
+};
 use crate::surface::surf_of_revolution::p1::SurfOfRevolution;
 use crate::surface::surface::Surface;
 use crate::sweep::analytic_revolution::analytic_revolution;
@@ -90,7 +92,12 @@ impl Default for RepeatedSweepOptions {
     }
 }
 
-fn split(a: &impl PrimitiveAccess, b: BrepId, curves: &mut Vec<Option<Curve>>) -> Result<()> {
+fn split(
+    a: &impl PrimitiveAccess,
+    b: BrepId,
+    curves: &mut Vec<Option<Curve>>,
+    mut edge_owners: Option<&mut Vec<crate::topology::EdgeId>>,
+) -> Result<()> {
     let mut index = 0;
     while let Some(slot) = curves.get(index) {
         let curve = slot
@@ -111,6 +118,11 @@ fn split(a: &impl PrimitiveAccess, b: BrepId, curves: &mut Vec<Option<Curve>>) -
                 index..=index,
                 pieces.iter().cloned().map(|c| Some(Curve::from(c))),
             );
+            if let Some(owners) = edge_owners.as_deref_mut() {
+                if let Some(&source) = owners.get(index) {
+                    owners.splice(index..=index, std::iter::repeat(source).take(count));
+                }
+            }
             index += count;
         } else {
             index += 1;
@@ -316,6 +328,22 @@ impl PrimitiveCreation {
         distance: f64,
         options: RepeatedSweepOptions,
     ) -> Result<()> {
+        self.create_repeated_linear_sweep_with_history(
+            a, brep, curves, direction, distance, options, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_repeated_linear_sweep_with_history(
+        &mut self,
+        a: &mut impl PrimitiveAccess,
+        brep: BrepId,
+        curves: &mut Vec<Option<Curve>>,
+        direction: Vec3,
+        distance: f64,
+        options: RepeatedSweepOptions,
+        mut history: Option<LinearSweepHistory<'_>>,
+    ) -> Result<()> {
         self.init_entity_maps();
         if options.cap_ends && options.repetitions == 0 {
             return Err(SolidError::primitive_failed(
@@ -330,13 +358,26 @@ impl PrimitiveCreation {
         a.kernel_mut(brep)?.context.set_doing_boolean(true);
         let result = (|| {
             if options.test_continuity {
-                split(a, brep, curves)?;
+                split(
+                    a,
+                    brep,
+                    curves,
+                    history.as_mut().map(|history| &mut history.edges),
+                )?;
             }
             if options.repetitions == 1 {
                 // Active USE_NEW_ANALYTICS branch, including distance==0.
                 let owned: Vec<_> = curves.iter_mut().filter_map(Option::take).collect();
                 return a.with_primitive_brep(brep, |k, b| {
-                    self.create_linear_sweep(k, b, owned, direction, distance, options.cap_ends)
+                    self.create_linear_sweep_with_history(
+                        k,
+                        b,
+                        owned,
+                        direction,
+                        distance,
+                        options.cap_ends,
+                        history,
+                    )
                 });
             }
             let mut faces = Vec::new();
@@ -601,7 +642,7 @@ impl PrimitiveCreation {
         a.kernel_mut(brep)?.context.set_doing_boolean(true);
         let result = (|| {
             if options.test_continuity {
-                split(a, brep, curves)?;
+                split(a, brep, curves, None)?;
             }
             if angle_deg >= 359.99999 {
                 return self.create_rotational_sweep(a, brep, curves, axis_base, axis);

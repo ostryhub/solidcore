@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 
-use solidcore::EntityRef;
-use solidcore::geom::a_object::{notify, notify_generated};
+use solidcore::geom::a_object::{notify, notify_constructed};
 use solidcore::geom::object::NotifyOperation;
-use solidcore::topology::brep::p2::{CopyNotifyState, copy_source_ref};
+use solidcore::topology::brep::p2::{copy_source_ref, CopyNotifyState};
 use solidcore::topology::loopuse::notify_ref;
+use solidcore::EntityRef;
 
 use super::{
-    Body, Entity, GenerationRole, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow,
-    SplitBranch,
+    Body, ConstructionHistory, Entity, GenerationRole, HistoryLink, HistoryOperand,
+    HistoryRelation, HistoryRow, SplitBranch,
 };
-use crate::boolean::{BooleanOp, boolean_pair};
+use crate::boolean::{boolean_pair, BooleanOp};
 
 #[test]
 fn generated_edge_role_survives_copy_and_both_children_of_a_face_split() {
@@ -21,7 +21,12 @@ fn generated_edge_role_survives_copy_and_both_children_of_a_face_split() {
     let target = cube();
     let face = first_face(&target);
     let generated = notify_between(source, source_edge, target, face, |env, source, target| {
-        notify_generated(env, source, target, GenerationRole::Side)
+        notify_constructed(
+            env,
+            source,
+            target,
+            ConstructionHistory::Generated(GenerationRole::Side),
+        )
     });
 
     let copied = translated(&generated, 0.0);
@@ -79,11 +84,9 @@ fn coincident_ancestry_does_not_become_a_certified_split() {
     let cut = boolean_pair(&coincident, &slab(), BooleanOp::Subtract, false).unwrap();
     let links = face_links(&cut);
     assert_eq!(links.len(), 2, "{links:?}");
-    assert!(
-        links
-            .iter()
-            .all(|link| { link.relation == HistoryRelation::Ancestry && link.split.is_empty() })
-    );
+    assert!(links
+        .iter()
+        .all(|link| { link.relation == HistoryRelation::Ancestry && link.split.is_empty() }));
 }
 
 fn cube() -> Body {

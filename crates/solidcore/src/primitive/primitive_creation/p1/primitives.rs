@@ -41,6 +41,8 @@
 //! fork's `AddBoxFace` does; upstream drops them.
 
 use super::PrimitiveCreation;
+use crate::geom::object::{ConstructionHistory, GenerationRole};
+
 use crate::curve::curve::Curve;
 use crate::curve::ellipse::Ellipse;
 use crate::curve::line::Line;
@@ -138,6 +140,70 @@ fn with_face_env<T>(
     r
 }
 
+/// Original profile entities preserved through a linear sweep's curve conversions.
+pub struct LinearSweepHistory<'a> {
+    /// B-rep containing the original selected profile.
+    pub source: &'a Brep,
+    /// Source of both caps.
+    pub face: FaceId,
+    /// Source boundary edge for each currently active profile curve.
+    pub edges: Vec<crate::topology::EdgeId>,
+}
+
+impl LinearSweepHistory<'_> {
+    fn record(
+        &self,
+        result: &mut Brep,
+        face: FaceId,
+        from: crate::EntityRef,
+        role: GenerationRole,
+    ) -> Result<()> {
+        result.record_new_operation_history(
+            self.source,
+            from,
+            crate::EntityRef::Face(face),
+            ConstructionHistory::Generated(role),
+        )
+    }
+}
+
+fn record_linear_side(
+    result: &mut Brep,
+    made: Result<FaceId>,
+    pass_on: bool,
+    history: Option<&LinearSweepHistory<'_>>,
+    curve: usize,
+) -> Result<()> {
+    let made = ignored_or_pass_on(made, pass_on)?;
+    if let (Some(face), Some(history)) = (made, history) {
+        if let Some(&edge) = history.edges.get(curve) {
+            history.record(
+                result,
+                face,
+                crate::EntityRef::Edge(edge),
+                GenerationRole::Side,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn record_linear_caps(
+    result: &mut Brep,
+    made: Result<Vec<FaceId>>,
+    pass_on: bool,
+    history: Option<&LinearSweepHistory<'_>>,
+    role: GenerationRole,
+) -> Result<()> {
+    let made = ignored_or_pass_on(made, pass_on)?;
+    if let (Some(faces), Some(history)) = (made, history) {
+        for face in faces {
+            history.record(result, face, crate::EntityRef::Face(history.face), role)?;
+        }
+    }
+    Ok(())
+}
+
 fn create_face(k: &mut Kernel, b: &mut Brep, surface: Surface, domain: Extent2d) -> Result<()> {
     create_face_id(k, b, surface, domain).map(|_| ())
 }
@@ -203,8 +269,8 @@ fn extrusion_face(
     b: &mut Brep,
     surface: &crate::surface::surf_of_extrusion::p1::SurfOfExtrusion,
     domain: Extent2d,
-) -> Result<()> {
-    create_face(k, b, Surface::from(surface.clone()), domain)
+) -> Result<FaceId> {
+    create_face_id(k, b, Surface::from(surface.clone()), domain)
 }
 fn trimmed_face(
     k: &mut Kernel,
@@ -1142,6 +1208,19 @@ impl PrimitiveCreation {
         distance: f64,
         cap_ends: bool,
     ) -> Result<()> {
+        self.create_linear_sweep_with_history(k, brep, curves, direction, distance, cap_ends, None)
+    }
+
+    pub(crate) fn create_linear_sweep_with_history(
+        &mut self,
+        k: &mut Kernel,
+        brep: &mut Brep,
+        curves: Vec<Curve>,
+        direction: Vec3,
+        distance: f64,
+        cap_ends: bool,
+        history: Option<LinearSweepHistory<'_>>,
+    ) -> Result<()> {
         use crate::geom::vector2d::Vec2;
         use crate::surface::surf_of_extrusion::p1::SurfOfExtrusion;
         // fork c8f6a31 (WR-662): CreateLinearSweep's dropped statuses are SER.
@@ -1158,7 +1237,7 @@ impl PrimitiveCreation {
                 distance = -distance;
             }
             let mut analytic_domain = Extent2d::from_bounds(0.0, 0.0, 1.0, distance);
-            for curve in &curves {
+            for (index, curve) in curves.iter().enumerate() {
                 let interval = match curve.kind() {
                     crate::curve::curve::CurveKind::Line(c) => c.step_interval(),
                     crate::curve::curve::CurveKind::Ellipse(c) => c.step_interval(),
@@ -1213,7 +1292,8 @@ impl PrimitiveCreation {
                                 p,
                             )?;
                             let domain = cylinder.rev.base().natural_uv_domain();
-                            ignore_or_pass_on(cone_face(k, brep, &cylinder, domain), p)?;
+                            let made = cone_face(k, brep, &cylinder, domain);
+                            record_linear_side(brep, made, p, history.as_ref(), index)?;
                             continue;
                         }
                     }
@@ -1228,7 +1308,8 @@ impl PrimitiveCreation {
                             arc_sweep_cylinder(k, frame, radius, (start, end), sweep_dir, distance)?
                         {
                             let domain = cylinder.rev.base().natural_uv_domain();
-                            ignore_or_pass_on(cone_face(k, brep, &cylinder, domain), p)?;
+                            let made = cone_face(k, brep, &cylinder, domain);
+                            record_linear_side(brep, made, p, history.as_ref(), index)?;
                             continue;
                         }
                     }
@@ -1241,17 +1322,17 @@ impl PrimitiveCreation {
                     let mut extrusion = SurfOfExtrusion::create_canonical(k, copy, sweep_dir)?;
                     ignore_or_pass_on(extrusion.adjust_step_uv_domain(k, &analytic_domain), p)?;
                     let domain = extrusion.base().natural_uv_domain();
-                    ignore_or_pass_on(extrusion_face(k, brep, &extrusion, domain), p)?;
+                    let made = extrusion_face(k, brep, &extrusion, domain);
+                    record_linear_side(brep, made, p, history.as_ref(), index)?;
                     continue;
                 };
                 let domain = surface.natural_uv_domain_with_nurb(k)?;
-                ignore_or_pass_on(create_face(k, brep, surface, domain), p)?;
+                let made = create_face_id(k, brep, surface, domain);
+                record_linear_side(brep, made, p, history.as_ref(), index)?;
             }
             if cap_ends {
-                ignore_or_pass_on(
-                    planar_faces(k, brep, self.region(), &curves, brep.tolerance()),
-                    p,
-                )?;
+                let first = planar_faces(k, brep, self.region(), &curves, brep.tolerance());
+                record_linear_caps(brep, first, p, history.as_ref(), GenerationRole::FirstCap)?;
                 let mut translation = Axis2Placement::IDENTITY;
                 translation.translate(sweep_dir * distance);
                 let mut end_curves = Vec::new();
@@ -1260,10 +1341,8 @@ impl PrimitiveCreation {
                     ignore_or_pass_on(copy.transform(k, &translation, None), p)?;
                     end_curves.push(copy);
                 }
-                ignore_or_pass_on(
-                    planar_faces(k, brep, self.region(), &end_curves, brep.tolerance()),
-                    p,
-                )?;
+                let last = planar_faces(k, brep, self.region(), &end_curves, brep.tolerance());
+                record_linear_caps(brep, last, p, history.as_ref(), GenerationRole::LastCap)?;
             }
             ignore_or_pass_on(stitch(k, brep), p)?;
             brep.set_editing_enabled(false);

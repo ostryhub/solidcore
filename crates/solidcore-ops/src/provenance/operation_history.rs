@@ -5,14 +5,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use solidcore::geom::attribute::ids;
 
-use super::{Entity, GenerationRole, Provenance};
+use super::{ConstructionHistory, Entity, GenerationRole, Provenance};
 use crate::{Body, Order, Result};
 
 /// The host-assigned identity of a direct operand, in the order passed to the operation.
 #[derive(Clone, Copy, Debug)]
 pub struct HistoryOperand {
     body_identity: u64,
-    exact_copy: bool,
+    exact_copy: CopyProof,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CopyProof {
+    None,
+    Faces,
+    Topology,
+}
+
+impl CopyProof {
+    fn covers(self, kind: Entity) -> bool {
+        matches!(self, Self::Topology) || matches!((self, kind), (Self::Faces, Entity::Face))
+    }
 }
 
 impl HistoryOperand {
@@ -21,7 +34,7 @@ impl HistoryOperand {
     pub const fn direct(body_identity: u64) -> Self {
         Self {
             body_identity,
-            exact_copy: false,
+            exact_copy: CopyProof::None,
         }
     }
 
@@ -30,7 +43,16 @@ impl HistoryOperand {
     pub const fn exact_copy(body_identity: u64) -> Self {
         Self {
             body_identity,
-            exact_copy: true,
+            exact_copy: CopyProof::Topology,
+        }
+    }
+
+    /// The operation preserves copied face patches unless a recorded edit changes them.
+    #[must_use]
+    pub const fn exact_faces(body_identity: u64) -> Self {
+        Self {
+            body_identity,
+            exact_copy: CopyProof::Faces,
         }
     }
 }
@@ -75,8 +97,13 @@ pub struct HistoryLink {
 /// Evidence for a canonical result occurrence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistoryRow {
-    /// A semantic construction slot, when one exists for this topology kind.
-    Created(Option<u8>),
+    /// A newly constructed occurrence with an optional semantic slot and typed input links.
+    Created {
+        /// Semantic construction slot.
+        seed: Option<u8>,
+        /// Certified source relationships, when construction supplies them.
+        links: Vec<HistoryLink>,
+    },
     /// Positive links with no known missing contributor. Links may still convey ancestry only.
     Known(Vec<HistoryLink>),
     /// Positive links remain, but some expected contributor is unavailable or ambiguous.
@@ -173,7 +200,12 @@ impl HistoryTag {
     fn modified(&self) -> Self {
         let mut result = self.clone();
         for link in &mut result.links {
-            if link.continues && link.relation == HistoryRelation::Ancestry {
+            if link.continues
+                && matches!(
+                    link.relation,
+                    HistoryRelation::Ancestry | HistoryRelation::Identity
+                )
+            {
                 link.relation = HistoryRelation::Modified;
             }
         }
@@ -288,20 +320,37 @@ impl Provenance for HistoryTag {
         Some(result)
     }
 
-    fn generated(&self, role: GenerationRole, target: Option<&Self>) -> Option<Self> {
-        let mut generated = self.clone();
-        for link in &mut generated.links {
-            if link.continues {
-                link.relation = HistoryRelation::Generated(role);
+    fn constructed(&self, relation: ConstructionHistory, target: Option<&Self>) -> Option<Self> {
+        if relation == ConstructionHistory::Ancestry {
+            return self.coincident(target);
+        }
+        let mut constructed = self.clone();
+        for link in &mut constructed.links {
+            if !link.continues {
+                continue;
             }
+            link.relation = match relation {
+                ConstructionHistory::Ancestry => HistoryRelation::Ancestry,
+                ConstructionHistory::Identity if link.relation == HistoryRelation::Ancestry => {
+                    HistoryRelation::Identity
+                }
+                ConstructionHistory::Identity => link.relation,
+                ConstructionHistory::Modified
+                    if matches!(link.relation, HistoryRelation::Generated(_)) =>
+                {
+                    link.relation
+                }
+                ConstructionHistory::Modified => HistoryRelation::Modified,
+                ConstructionHistory::Generated(role) => HistoryRelation::Generated(role),
+            };
         }
         if let Some(existing) =
-            target.filter(|existing| *existing != self && *existing != &generated)
+            target.filter(|existing| *existing != self && *existing != &constructed)
         {
-            generated.append(existing);
-            generated.ambiguous = true;
+            constructed.append(existing);
+            constructed.ambiguous = true;
         }
-        Some(generated)
+        Some(constructed)
     }
 }
 
@@ -351,7 +400,14 @@ impl Body {
             slots
                 .entry(operand.body_identity)
                 .and_modify(|entry| *entry = None)
-                .or_insert(Some((slot, operands.len() == 1 && operand.exact_copy)));
+                .or_insert(Some((
+                    slot,
+                    if operands.len() == 1 {
+                        operand.exact_copy
+                    } else {
+                        CopyProof::None
+                    },
+                )));
         }
         Ok(OperationHistory {
             faces: read_rows(
@@ -374,7 +430,7 @@ fn read_rows(
     values: Vec<Option<HistoryTag>>,
     addresses: Vec<HistoryAddress>,
     kind: Entity,
-    slots: &BTreeMap<u64, Option<(usize, bool)>>,
+    slots: &BTreeMap<u64, Option<(usize, CopyProof)>>,
 ) -> Vec<HistoryRow> {
     let mut counts = BTreeMap::new();
     let mut rows: Vec<_> = values
@@ -405,7 +461,10 @@ fn read_rows(
                 let mut relation = source.relation;
                 if source.kind == kind {
                     *counts.entry((operand, source.index)).or_insert(0usize) += 1;
-                    if exact_copy && source.continues && relation == HistoryRelation::Ancestry {
+                    if exact_copy.covers(kind)
+                        && source.continues
+                        && relation == HistoryRelation::Ancestry
+                    {
                         relation = HistoryRelation::Identity;
                     }
                 }

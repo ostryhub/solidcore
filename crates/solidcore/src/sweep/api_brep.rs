@@ -93,6 +93,7 @@ use crate::kernel::Kernel;
 use crate::nurbs::b_spline_curve::p1::BSplineCurve;
 use crate::nurbs::knots::Side;
 use crate::primitive::primitive_creation::model::PrimitiveModel;
+pub use crate::primitive::primitive_creation::p1::LinearSweepHistory;
 use crate::primitive::primitive_creation::p1::PrimitiveCreation;
 use crate::primitive::primitive_creation::p3::RepeatedSweepOptions;
 use crate::primitive::primitive_creation::SweepOptions;
@@ -198,19 +199,32 @@ pub fn create_linear_sweep(
     sweep_dist: f64,
     cap_ends: bool,
 ) -> Result<Brep> {
+    create_linear_sweep_with_history(k, curves_to_sweep, sweep_dir, sweep_dist, cap_ends, None)
+}
+
+/// Sweeps a selected profile and records the construction links on its caps and walls.
+pub fn create_linear_sweep_with_history(
+    k: &mut Kernel,
+    curves_to_sweep: &[Option<&Curve>],
+    sweep_dir: Vec3,
+    sweep_dist: f64,
+    cap_ends: bool,
+    history: Option<LinearSweepHistory<'_>>,
+) -> Result<Brep> {
     crate::profile::profile_scope!(k, "sweep::linear");
     // Sweep copies of the inputs: CreateLinearSweep consumes the curves.
     let curve_copies = copy_curves_for_consuming_sweep(k, curves_to_sweep)?;
 
     let mut curve_copies: Vec<Option<Curve>> = curve_copies.into_iter().map(Some).collect();
     build(k, |pc, model| {
-        pc.create_repeated_linear_sweep(
+        pc.create_repeated_linear_sweep_with_history(
             model,
             PrimitiveModel::MAIN,
             &mut curve_copies,
             sweep_dir,
             sweep_dist,
             repeated(1, cap_ends),
+            history,
         )
     })
 }
@@ -901,6 +915,7 @@ fn non_manifold_sweep_with(
         merge: do_merge,
         ..TopologySweepOptions::default()
     });
+    sweep.record_history = brep.attribute_store().has_operation_history();
     let region = brep.infinite_region().map(|r| (MAIN, r));
     let mut targets = SweepTargets {
         faces_higher: selection

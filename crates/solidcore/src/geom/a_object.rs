@@ -281,16 +281,19 @@ pub fn notify(
 }
 
 /// Reports construction to interested application attributes on the keyed source.
-pub fn notify_generated(
+pub fn notify_constructed(
     attributes: &mut AttributeStore,
     source: ObjectRef,
     target: ObjectRef,
-    role: object::GenerationRole,
+    relation: object::ConstructionHistory,
 ) -> Result<()> {
-    for handle in attributes.attributes(source.key) {
-        attributes.generated(handle, target.key, role)?;
+    if !attributes.has_operation_history() {
+        return Ok(());
     }
-    Ok(())
+    let Some(handle) = attributes.find_attribute(source.key, ids::OPERATION_HISTORY) else {
+        return Ok(());
+    };
+    attributes.constructed(handle, target.key, relation)
 }
 
 /// Notify with an explicit borrowed lookup for region attribute handlers.

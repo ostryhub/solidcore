@@ -127,6 +127,8 @@ pub struct TopologySweep {
     pub do_merge: bool,
     /// Tag new faces and edges (`bDoTagging`, default false).
     pub do_tagging: bool,
+    /// Collect typed profile construction facts for the tagged operands.
+    pub record_history: bool,
     /// Primary tag id.
     pub tag_id: i64,
     /// Number of incremental sweeps. Zero is logged upstream but still assigned.
@@ -191,6 +193,7 @@ impl TopologySweep {
             do_stitching: options.stitching,
             do_merge: options.merge,
             do_tagging: options.tagging,
+            record_history: false,
             tag_id: options.tag_id,
             do_self_intersection: options.self_intersection,
             repetitions: 1,

@@ -2780,6 +2780,19 @@ pub fn create_curves_from_face(
     want_3d: bool,
     want_uv: bool,
 ) -> Result<FaceCurves> {
+    create_curves_from_face_with_owners(k, b, f, orientation, want_3d, want_uv, None)
+}
+
+/// Extracts curves with their source edge IDs recorded at the same construction point.
+pub fn create_curves_from_face_with_owners(
+    k: &Kernel,
+    b: &mut Brep,
+    f: FaceId,
+    orientation: OrientType,
+    want_3d: bool,
+    want_uv: bool,
+    mut edge_owners: Option<&mut Vec<EdgeId>>,
+) -> Result<FaceCurves> {
     // check state
     if !want_3d && !want_uv {
         return Err(SolidError::sm_err(OP)); // Need one or the other
@@ -2878,6 +2891,9 @@ pub fn create_curves_from_face(
                 copy.trim(k, &mut ivl, TrimMode::Notify)?;
                 if let Some(list) = out.curves_3d.as_mut() {
                     list.push(copy);
+                    if let Some(owners) = edge_owners.as_deref_mut() {
+                        owners.push(e);
+                    }
                 }
             }
         }

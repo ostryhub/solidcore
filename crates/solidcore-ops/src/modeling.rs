@@ -12,7 +12,7 @@ use solidcore::{Brep, Vec3};
 
 use crate::body::Body;
 use crate::session::{
-    Answer, copy_operand, read_body, require_finished, run, run_on, seed_command, with_cached_body,
+    copy_operand, read_body, require_finished, run, run_on, seed_command, with_cached_body, Answer,
 };
 use crate::{Error, Order, Result};
 
@@ -169,12 +169,12 @@ impl Body {
         start: f64,
         end: f64,
     ) -> Result<Self> {
-        use solidcore::SolidError;
         use solidcore::geom::axis2_placement::Axis2Placement;
         use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
         use solidcore::query::api_queries::face_normal_at_edge;
-        use solidcore::sweep::api_brep::create_linear_sweep;
+        use solidcore::sweep::api_brep::{create_linear_sweep_with_history, LinearSweepHistory};
         use solidcore::topology::face::{p2 as profile_face, p4};
+        use solidcore::SolidError;
 
         let span = end - start;
         if !start.is_finite() || !span.is_finite() || span <= 0.0 {
@@ -207,13 +207,16 @@ impl Body {
                         .unitize()?
                 }
             };
-            let mut curves = profile_face::create_curves_from_face(
+            let records_history = source.attribute_store().has_operation_history();
+            let mut edge_owners = Vec::new();
+            let mut curves = profile_face::create_curves_from_face_with_owners(
                 kernel,
                 source,
                 source_face,
                 OrientType::Same,
                 true,
                 false,
+                records_history.then_some(&mut edge_owners),
             )?
             .curves_3d
             .ok_or_else(|| SolidError::null_pointer("extrude_face"))?;
@@ -224,7 +227,12 @@ impl Body {
                 }
             }
             let curves: Vec<_> = curves.iter().map(Some).collect();
-            create_linear_sweep(kernel, &curves, axis, span, true)
+            let history = records_history.then_some(LinearSweepHistory {
+                source,
+                face: source_face,
+                edges: edge_owners,
+            });
+            create_linear_sweep_with_history(kernel, &curves, axis, span, true, history)
         })?;
         Ok(Self::new(result))
     }
@@ -340,11 +348,11 @@ fn copy_profile_face(
     source: &mut Brep,
     source_face: solidcore::FaceId,
 ) -> solidcore::Result<(Brep, solidcore::FaceId)> {
-    use solidcore::EntityRef;
     use solidcore::geom::tol::USE_DEFAULT;
-    use solidcore::topology::brep::p2::{CopyNotifyState, copy_source_ref};
+    use solidcore::topology::brep::p2::{copy_source_ref, CopyNotifyState};
     use solidcore::topology::brep::{p3::new_brep, p7::copy_faces_between_stores};
     use solidcore::topology::loopuse::notify_ref;
+    use solidcore::EntityRef;
 
     let mut sheet = new_brep(kernel, USE_DEFAULT, USE_DEFAULT)?;
     sheet.set_tolerance(source.tolerance());
@@ -376,12 +384,12 @@ fn sweep_curved_face(
     start: f64,
     end: f64,
 ) -> solidcore::Result<Brep> {
-    use solidcore::SolidError;
     use solidcore::curve::{curve::Curve, line::Line};
     use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
     use solidcore::query::brep::{evaluate_surface_normal, evaluate_surface_point};
-    use solidcore::sweep::api_brep::{SweepSelection, non_manifold_sweep};
+    use solidcore::sweep::api_brep::{non_manifold_sweep, SweepSelection};
     use solidcore::topology::{edgeuse::p1::faceuse_orientation, face::p2};
+    use solidcore::SolidError;
 
     let surface = p2::surface(source, source_face)?;
     let uv = p2::uv_domain(source, source_face)?.mid();
@@ -423,6 +431,13 @@ fn sweep_curved_face(
             [displacement.x, displacement.y, displacement.z, 1.0],
         ];
         transform_matrix(kernel, &mut sheet, &matrix, false)?;
+    }
+    if sheet.attribute_store().has_operation_history() {
+        use solidcore::geom::object::{ConstructionHistory, GenerationRole};
+        sheet.mark_operation_history(
+            solidcore::EntityRef::Face(face),
+            ConstructionHistory::Generated(GenerationRole::FirstCap),
+        )?;
     }
     non_manifold_sweep(
         kernel,
