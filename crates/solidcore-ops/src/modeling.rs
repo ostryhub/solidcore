@@ -151,40 +151,16 @@ impl Body {
         source_face: solidcore::FaceId,
         matrix: &[[f64; 4]; 4],
     ) -> Result<Self> {
-        use solidcore::EntityRef;
-        use solidcore::geom::tol::USE_DEFAULT;
-        use solidcore::topology::brep::p2::{CopyNotifyState, copy_source_ref};
-        use solidcore::topology::brep::{p3::new_brep, p7::copy_faces_between_stores};
-        use solidcore::topology::loopuse::notify_ref;
-
         let sheet = with_cached_body("transform_face", self, |kernel, source| {
             seed_command(kernel);
-            let mut sheet = new_brep(kernel, USE_DEFAULT, USE_DEFAULT)?;
-            sheet.set_tolerance(source.tolerance());
-            let mut state = CopyNotifyState::with_attributes_of(source, &mut sheet)?;
-            let copied = copy_faces_between_stores(
-                kernel,
-                source,
-                &[source_face],
-                &mut sheet,
-                true,
-                &copy_source_ref,
-                &|face| notify_ref(EntityRef::Face(face)),
-                &mut state.env(None),
-            );
-            state.restore_attributes(source, &mut sheet)?;
-            let (faces, _) = copied?;
-            if faces.len() != 1 {
-                return Err(solidcore::SolidError::null_pointer("transform_face"));
-            }
-            sheet.refresh_cached_topology();
+            let (mut sheet, _) = copy_profile_face(kernel, source, source_face)?;
             transform_matrix(kernel, &mut sheet, matrix, false)?;
             Ok(sheet)
         })?;
         Ok(Self::new(sheet))
     }
 
-    /// Sweeps a trimmed planar face between two signed levels along a unit direction.
+    /// Sweeps a trimmed face between two signed levels along a unit direction.
     /// When no direction is supplied, use the face's outward normal.
     pub fn extruded_face(
         &self,
@@ -209,14 +185,11 @@ impl Body {
             seed_command(kernel);
             let surface = profile_face::surface(source, source_face)?
                 .ok_or_else(|| SolidError::null_pointer("extrude_face"))?;
-            if !surface
+            let planar = surface
                 .is_planar(kernel, profile_face::tolerance(source, source_face)?)?
-                .is_planar
-            {
-                return Err(SolidError::invalid_input(
-                    "extrude_face",
-                    "profile face must be planar",
-                ));
+                .is_planar;
+            if !planar {
+                return sweep_curved_face(kernel, source, source_face, direction, start, end);
             }
             let axis = match direction {
                 Some(direction) => vec(direction).unitize()?,
@@ -360,6 +333,111 @@ impl Body {
 
 fn is_empty(body: &Brep) -> bool {
     body.faces().is_empty()
+}
+
+fn copy_profile_face(
+    kernel: &mut solidcore::Kernel,
+    source: &mut Brep,
+    source_face: solidcore::FaceId,
+) -> solidcore::Result<(Brep, solidcore::FaceId)> {
+    use solidcore::EntityRef;
+    use solidcore::geom::tol::USE_DEFAULT;
+    use solidcore::topology::brep::p2::{CopyNotifyState, copy_source_ref};
+    use solidcore::topology::brep::{p3::new_brep, p7::copy_faces_between_stores};
+    use solidcore::topology::loopuse::notify_ref;
+
+    let mut sheet = new_brep(kernel, USE_DEFAULT, USE_DEFAULT)?;
+    sheet.set_tolerance(source.tolerance());
+    let mut state = CopyNotifyState::with_attributes_of(source, &mut sheet)?;
+    let copied = copy_faces_between_stores(
+        kernel,
+        source,
+        &[source_face],
+        &mut sheet,
+        true,
+        &copy_source_ref,
+        &|face| notify_ref(EntityRef::Face(face)),
+        &mut state.env(None),
+    );
+    state.restore_attributes(source, &mut sheet)?;
+    let (faces, _) = copied?;
+    let [face] = faces.as_slice() else {
+        return Err(solidcore::SolidError::null_pointer("copy_profile_face"));
+    };
+    sheet.refresh_cached_topology();
+    Ok((sheet, *face))
+}
+
+fn sweep_curved_face(
+    kernel: &mut solidcore::Kernel,
+    source: &mut Brep,
+    source_face: solidcore::FaceId,
+    direction: Option<[f64; 3]>,
+    start: f64,
+    end: f64,
+) -> solidcore::Result<Brep> {
+    use solidcore::SolidError;
+    use solidcore::curve::{curve::Curve, line::Line};
+    use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+    use solidcore::query::brep::{evaluate_surface_normal, evaluate_surface_point};
+    use solidcore::sweep::api_brep::{SweepSelection, non_manifold_sweep};
+    use solidcore::topology::{edgeuse::p1::faceuse_orientation, face::p2};
+
+    let surface = p2::surface(source, source_face)?;
+    let uv = p2::uv_domain(source, source_face)?.mid();
+    let anchor = evaluate_surface_point(kernel, surface, uv)?;
+    let axis = match direction {
+        Some(axis) => vec(axis).unitize()?,
+        None => {
+            let normal = evaluate_surface_normal(kernel, surface, uv)?.unitize()?;
+            let outer = crate::measure::outer_faceuse(source, source_face)?.map_err(|_| {
+                SolidError::invalid_input("extrude_face", "face has no outward side")
+            })?;
+            match faceuse_orientation(source, outer)? {
+                OrientType::Same => normal,
+                OrientType::Opposite => -normal,
+                OrientType::Unknown => {
+                    return Err(SolidError::invalid_input(
+                        "extrude_face",
+                        "face orientation is unknown",
+                    ));
+                }
+            }
+        }
+    };
+    let path = Curve::from(Line::create_line_segment(
+        3,
+        anchor + axis * start,
+        anchor + axis * end,
+        None,
+    )?);
+    let ends = path.ends(kernel)?;
+    let vector = ends.end - ends.start;
+    let displacement = ends.start - anchor;
+    let (mut sheet, face) = copy_profile_face(kernel, source, source_face)?;
+    if start != 0.0 {
+        let matrix = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [displacement.x, displacement.y, displacement.z, 1.0],
+        ];
+        transform_matrix(kernel, &mut sheet, &matrix, false)?;
+    }
+    non_manifold_sweep(
+        kernel,
+        &mut sheet,
+        None,
+        vector,
+        vector.length(),
+        true,
+        false,
+        SweepSelection {
+            faces: Some(&[Some(face)]),
+            ..SweepSelection::default()
+        },
+    )?;
+    Ok(sheet)
 }
 
 fn vec([x, y, z]: [f64; 3]) -> Vec3 {
