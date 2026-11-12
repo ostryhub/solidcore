@@ -203,6 +203,8 @@ pub mod ids {
     pub const MESH_ATTRIBUTE: u64 = 311;
     /// `SM_AI_TESSELATION_POLY_EDGE_VERTEX_USE`.
     pub const TESSELATION_POLY_EDGE_VERTEX_USE: u64 = 312;
+    /// Fork-owned, transient operation-history evidence.
+    pub const OPERATION_HISTORY: u64 = 314;
     /// `SM_AI_USER_1`: first application id.
     pub const USER_1: u64 = 10000;
     /// `SM_AI_USER_2`.
@@ -659,6 +661,17 @@ pub trait AttributeHandlers: AttributeHandlersBase {
         Ok(vec![Placement::Propagate { on: to }])
     }
 
+    /// A new topology object was built from a source. Ordinary attributes do not propagate.
+    fn generated(
+        &self,
+        view: &AttributeView<'_>,
+        to: ObjectKey,
+        role: object::GenerationRole,
+    ) -> Result<Vec<Placement>> {
+        let _ = (view, to, role);
+        Ok(Vec::new())
+    }
+
     /// `Copy(pFromObj, pToObj)`. Default: [`Placement::Propagate`] to `to`.
     ///
     /// # Errors
@@ -859,6 +872,7 @@ enum AppHandler {
     Split(ObjectKey, ObjectKey, ObjectKey),
     Merge(ObjectKey, ObjectKey, ObjectKey),
     Coincident(ObjectKey, ObjectKey),
+    Generated(ObjectKey, object::GenerationRole),
     Copy(ObjectKey, ObjectKey),
     Edit(ObjectKey),
     Destruction(ObjectKey),
@@ -1648,6 +1662,18 @@ impl AttributeStore {
         self.propagate_to(h, to, OP)
     }
 
+    /// Dispatches construction evidence without applying ordinary copy or propagation rules.
+    pub fn generated(
+        &mut self,
+        h: AttributeHandle,
+        to: ObjectKey,
+        role: object::GenerationRole,
+    ) -> Result<()> {
+        const OP: &str = "geom::attribute::AttributeStore::generated";
+        self.run_application(h, AppHandler::Generated(to, role), OP)
+            .map(|_| ())
+    }
+
     /// `Edit(pEditedObject)`: the default handler does nothing (an application
     /// attribute runs [`AttributeHandlers::edit`]).
     pub fn edit(&mut self, h: AttributeHandle, edited: ObjectKey) -> Result<()> {
@@ -1688,6 +1714,7 @@ impl AttributeStore {
             AppHandler::Split(s, c1, c2) => handlers.split(&view, s, c1, c2)?,
             AppHandler::Merge(o1, o2, m) => handlers.merge(&view, o1, o2, m)?,
             AppHandler::Coincident(from, to) => handlers.coincident(&view, from, to)?,
+            AppHandler::Generated(to, role) => handlers.generated(&view, to, role)?,
             AppHandler::Copy(from, to) => handlers.copy(&view, from, to)?,
             AppHandler::Edit(edited) => handlers.edit(&view, edited)?,
             AppHandler::Destruction(deleted) => handlers.destruction(&view, deleted)?,

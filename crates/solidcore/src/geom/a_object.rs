@@ -280,6 +280,19 @@ pub fn notify(
     )
 }
 
+/// Reports construction to interested application attributes on the keyed source.
+pub fn notify_generated(
+    attributes: &mut AttributeStore,
+    source: ObjectRef,
+    target: ObjectRef,
+    role: object::GenerationRole,
+) -> Result<()> {
+    for handle in attributes.attributes(source.key) {
+        attributes.generated(handle, target.key, role)?;
+    }
+    Ok(())
+}
+
 /// Notify with an explicit borrowed lookup for region attribute handlers.
 /// Attribute and callback order is identical to [`notify`].
 ///

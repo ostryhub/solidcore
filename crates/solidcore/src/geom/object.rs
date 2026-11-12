@@ -116,6 +116,35 @@ pub struct ObjectRef {
     pub key: ObjectKey,
 }
 
+/// Construction relationship from a keyed source to a newly made topology object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GenerationRole {
+    /// A displaced surface constructed from the source face.
+    Offset,
+    /// A wall swept or offset from a source boundary.
+    Side,
+    /// A blend surface built at the source.
+    Blend,
+    /// The initial cap of a sweep.
+    FirstCap,
+    /// The final cap of a sweep.
+    LastCap,
+}
+
+impl GenerationRole {
+    /// Stable textual role for the operation-history transport.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Offset => "offset",
+            Self::Side => "side",
+            Self::Blend => "blend",
+            Self::FirstCap => "first-cap",
+            Self::LastCap => "last-cap",
+        }
+    }
+}
+
 /// The kind of change a notification reports (`SmNotifyOperation`). The
 /// discriminants are the upstream values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

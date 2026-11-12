@@ -14,6 +14,14 @@ use solidcore::geom::attribute::{
 };
 use solidcore::{Brep, EntityRef};
 
+mod operation_history;
+
+pub use operation_history::{
+    HistoryAddress, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow, OperationHistory,
+    SplitBranch,
+};
+pub use solidcore::geom::object::GenerationRole;
+
 /// An application's provenance data and its rules for the kernel's edits. Each rule returns what
 /// the entity it names carries afterwards: `Some` replaces what it carried (`None` there before
 /// means it carried none), `None` leaves it as it was.
@@ -21,6 +29,9 @@ pub trait Provenance: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stati
     /// The attribute id this data is stored under, above the kernel's own (`ids::USER_1`
     /// and up); one id per kind of data an application attaches.
     const ID: u64;
+
+    #[doc(hidden)]
+    const HISTORY_KEY: Option<operation_history::HistoryAttributeKey> = None;
 
     /// `self` was on an entity cut in two; `child` is one piece and what it carries now.
     fn split(&self, child: Option<&Self>) -> Option<Self>;
@@ -32,6 +43,47 @@ pub trait Provenance: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stati
     /// `self` was on an entity found lying on another, which survives; `onto` is what that one
     /// carries now.
     fn coincident(&self, onto: Option<&Self>) -> Option<Self>;
+
+    /// Both split results read the pre-event payload. Default retains ordinary attribute behavior.
+    fn split_pair(
+        &self,
+        children: [Option<&Self>; 2],
+        retained: [bool; 2],
+        _distinct: bool,
+    ) -> [Option<Self>; 2] {
+        std::array::from_fn(|i| {
+            if retained[i] {
+                None
+            } else {
+                self.split(children[i])
+            }
+        })
+    }
+
+    /// Supplies both input values, even when one is the survivor.
+    fn merge_pair(
+        &self,
+        sources: [Option<&Self>; 2],
+        retained: [bool; 2],
+        result: Option<&Self>,
+        _distinct: bool,
+    ) -> Option<Self> {
+        let mut merged = None;
+        for (source, stays) in sources.into_iter().zip(retained) {
+            if stays {
+                continue;
+            }
+            if let Some(next) = source.and_then(|value| value.merge(merged.as_ref().or(result))) {
+                merged = Some(next);
+            }
+        }
+        merged
+    }
+
+    /// Construction events are opt-in, independent of ordinary copy behavior.
+    fn generated(&self, _role: GenerationRole, _target: Option<&Self>) -> Option<Self> {
+        None
+    }
 }
 
 /// The lowest [`Provenance::ID`] an application may take.
@@ -42,7 +94,7 @@ struct ApplicationId<P>(std::marker::PhantomData<P>);
 
 impl<P: Provenance> ApplicationId<P> {
     const OK: () = assert!(
-        P::ID >= FIRST_ID,
+        P::ID >= FIRST_ID || (P::ID == ids::OPERATION_HISTORY && P::HISTORY_KEY.is_some()),
         "a provenance ID below ids::USER_1 is the kernel's"
     );
 }
@@ -141,21 +193,19 @@ impl<P: Provenance> AttributeHandlers for Carried<P> {
         a: ObjectKey,
         b: ObjectKey,
     ) -> solidcore::Result<Vec<Placement>> {
-        let mut out = Vec::new();
-        for x in [a, b] {
-            if x != split {
-                let now = on::<P>(view, x).map(|(_, p)| p);
-                out.extend(place(view, x, self.0.split(now.as_ref())));
-            }
-        }
-        Ok(out)
+        let children = [a, b];
+        let carried = children.map(|key| on::<P>(view, key).map(|(_, value)| value));
+        let retained = children.map(|key| key == split);
+        let updates = self
+            .0
+            .split_pair(carried.each_ref().map(Option::as_ref), retained, a != b);
+        Ok(children
+            .into_iter()
+            .zip(updates)
+            .flat_map(|(key, value)| place(view, key, value))
+            .collect())
     }
 
-    /// The store runs one merge per attribute id over both sources (`MergeInBrep`'s
-    /// `Merge(data1, data2, data1)`, `geom::a_object`), so `self` is only the first source's
-    /// value: each source other than the survivor is read from the view and joined onto what
-    /// the survivor carries, by the application's rule (as SolidCraft's history `Tag`
-    /// unites both sources' origins).
     fn merge(
         &self,
         view: &AttributeView<'_>,
@@ -163,25 +213,27 @@ impl<P: Provenance> AttributeHandlers for Carried<P> {
         b: ObjectKey,
         result: ObjectKey,
     ) -> solidcore::Result<Vec<Placement>> {
-        let mut now = on::<P>(view, result).map(|(_, p)| p);
-        let mut changed = false;
-        for x in [a, b] {
-            if x == result {
-                continue;
-            }
-            let Some((_, from)) = on::<P>(view, x) else {
-                continue;
-            };
-            if let Some(joined) = from.merge(now.as_ref()) {
-                now = Some(joined);
-                changed = true;
-            }
-        }
-        Ok(if changed {
-            place(view, result, now)
-        } else {
-            Vec::new()
-        })
+        let inputs = [a, b];
+        let sources = inputs.map(|key| on::<P>(view, key).map(|(_, value)| value));
+        let retained = inputs.map(|key| key == result);
+        let existing = on::<P>(view, result).map(|(_, value)| value);
+        let merged = self.0.merge_pair(
+            sources.each_ref().map(Option::as_ref),
+            retained,
+            existing.as_ref(),
+            a != b,
+        );
+        Ok(place(view, result, merged))
+    }
+
+    fn generated(
+        &self,
+        view: &AttributeView<'_>,
+        to: ObjectKey,
+        role: GenerationRole,
+    ) -> solidcore::Result<Vec<Placement>> {
+        let target = on::<P>(view, to).map(|(_, value)| value);
+        Ok(place(view, to, self.0.generated(role, target.as_ref())))
     }
 
     fn coincident(
@@ -239,7 +291,7 @@ pub(crate) fn read<P: Provenance>(b: &Brep, e: EntityRef) -> Option<P> {
 }
 
 /// The kinds of record occurrences that can carry application provenance.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Entity {
     /// A face occurrence in the record order.
     Face,
