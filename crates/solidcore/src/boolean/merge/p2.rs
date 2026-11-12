@@ -690,7 +690,15 @@ fn copy_surface_attributes(
         }))
     };
     let (from, to) = (surface_key(other, from_face)?, surface_key(brep, to_face)?);
+    let carries_history = attributes.has_operation_history();
     for h in attributes.attributes(from.key) {
+        // A surface owner may use a different key space from this merge's topology.
+        // Only the keyed topology notification copies its operation history.
+        if carries_history && attributes.get(h).is_some_and(|attribute| {
+            attribute.attribute_id() == crate::geom::attribute::ids::OPERATION_HISTORY
+        }) {
+            continue;
+        }
         attributes.copy(h, from.key, to.key)?;
     }
     Ok(())
@@ -2372,6 +2380,10 @@ mod tests {
             .insert(Attribute::pointer(ids::SURFACEMAP, 0, Behavior::Reference))
             .unwrap();
         attributes.add_attribute(from.key, map).unwrap();
+        let history = attributes
+            .insert(Attribute::pointer(ids::OPERATION_HISTORY, 0, Behavior::Reference))
+            .unwrap();
+        attributes.add_attribute(from.key, history).unwrap();
 
         copy_surface_attributes(&mut attributes, &other, from_face, &brep, to_face).unwrap();
         assert_eq!(
@@ -2379,6 +2391,7 @@ mod tests {
             Some(map)
         );
         assert_eq!(attributes.users(map).unwrap(), vec![from.key, to.key]);
+        assert_eq!(attributes.users(history).unwrap(), vec![from.key]);
         // a second copy onto the same surface (the face notification under the same
         // name) adds no second reference
         copy_surface_attributes(&mut attributes, &other, from_face, &brep, to_face).unwrap();

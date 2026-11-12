@@ -114,12 +114,14 @@ pub enum HistoryRow {
     Ambiguous,
 }
 
-/// The face and edge rows are in the caller's canonical result order.
+/// The topology rows are in the caller's canonical result order.
 pub struct OperationHistory {
     /// Rows in canonical face order.
     pub faces: Vec<HistoryRow>,
     /// Rows in canonical edge order.
     pub edges: Vec<HistoryRow>,
+    /// Rows in canonical vertex order.
+    pub vertices: Vec<HistoryRow>,
 }
 
 /// Whether a canonical occurrence can own its native attribute independently.
@@ -362,7 +364,8 @@ impl Body {
     pub fn seed_operation_history(&self, order: &Order, body_identity: u64) -> Result<()> {
         let faces = HistoryAddress::classify(&order.faces);
         let edges = HistoryAddress::classify(&order.edges);
-        let updates = [(Entity::Face, faces), (Entity::Edge, edges)]
+        let vertices = HistoryAddress::classify(&order.vertices);
+        let updates = [(Entity::Face, faces), (Entity::Edge, edges), (Entity::Vertex, vertices)]
             .into_iter()
             .flat_map(|(kind, addresses)| {
                 addresses
@@ -420,6 +423,12 @@ impl Body {
                 values.edges,
                 HistoryAddress::classify(&order.edges),
                 Entity::Edge,
+                &slots,
+            ),
+            vertices: read_rows(
+                values.vertices,
+                HistoryAddress::classify(&order.vertices),
+                Entity::Vertex,
                 &slots,
             ),
         })

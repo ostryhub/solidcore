@@ -129,6 +129,8 @@ pub enum GenerationRole {
     FirstCap,
     /// The final cap of a sweep.
     LastCap,
+    /// A cap constructed around a source vertex.
+    Corner,
 }
 
 impl GenerationRole {
@@ -141,6 +143,7 @@ impl GenerationRole {
             Self::Blend => "blend",
             Self::FirstCap => "first-cap",
             Self::LastCap => "last-cap",
+            Self::Corner => "corner",
         }
     }
 }

@@ -301,14 +301,18 @@ pub enum Entity {
     Face,
     /// An edge occurrence in the record order.
     Edge,
+    /// A vertex occurrence in the record order.
+    Vertex,
 }
 
-/// A provenance snapshot addressed by canonical record face and edge positions.
+/// A provenance snapshot addressed by canonical record topology positions.
 pub struct ProvenanceTable<P> {
     /// Provenance in record face order.
     pub faces: Vec<Option<P>>,
     /// Provenance in record edge order.
     pub edges: Vec<Option<P>>,
+    /// Provenance in record vertex order.
+    pub vertices: Vec<Option<P>>,
 }
 
 impl Entity {
@@ -316,6 +320,7 @@ impl Entity {
         match self {
             Self::Face => order.faces.get(index).copied().map(EntityRef::Face),
             Self::Edge => order.edges.get(index).copied().map(EntityRef::Edge),
+            Self::Vertex => order.vertices.get(index).copied().map(EntityRef::Vertex),
         }
         .ok_or(crate::Error::Argument)
     }
@@ -352,7 +357,7 @@ impl crate::Body {
         })?
     }
 
-    /// Reads every face and edge in the supplied order under one session.
+    /// Reads every face, edge and vertex in the supplied order under one session.
     pub fn read_provenance<P: Provenance>(
         &self,
         order: &crate::Order,
@@ -362,11 +367,12 @@ impl crate::Body {
             Ok(Ok(ProvenanceTable {
                 faces: read_all(body, order.faces.iter().copied().map(EntityRef::Face))?,
                 edges: read_all(body, order.edges.iter().copied().map(EntityRef::Edge))?,
+                vertices: read_all(body, order.vertices.iter().copied().map(EntityRef::Vertex))?,
             }))
         })?
     }
 
-    /// Replaces the provenance carried by a face or edge in this body's order.
+    /// Replaces the provenance carried by a topology occurrence in this body's order.
     pub fn set_provenance<P: Provenance>(
         &self,
         order: &crate::Order,
@@ -380,7 +386,7 @@ impl crate::Body {
         })?
     }
 
-    /// Reads the provenance carried by a face or edge in this body's order.
+    /// Reads the provenance carried by a topology occurrence in this body's order.
     pub fn provenance<P: Provenance>(
         &self,
         order: &crate::Order,
@@ -412,6 +418,7 @@ fn validate(body: &Brep, entity: EntityRef) -> solidcore::Result<()> {
     match entity {
         EntityRef::Face(face) => body.face(face).map(drop),
         EntityRef::Edge(edge) => body.edge(edge).map(drop),
-        _ => unreachable!("provenance addresses only faces and edges"),
+        EntityRef::Vertex(vertex) => body.vertex(vertex).map(drop),
+        _ => unreachable!("provenance addresses only faces, edges and vertices"),
     }
 }

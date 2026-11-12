@@ -725,6 +725,14 @@ impl OffsetExecutive {
                     &mut NotifyState::from_kernel_stores(&mut stores),
                 )?;
                 self.relate_vertex_face(vertex, new_face);
+                if self.offset_face_history.is_some() {
+                    notify_constructed(
+                        notifications.attributes,
+                        (notifications.original_key_of)(EntityRef::Vertex(vertex)),
+                        (notifications.result_key_of)(EntityRef::Face(new_face)),
+                        ConstructionHistory::Generated(GenerationRole::Corner),
+                    )?;
+                }
             }
 
             // cpp:874–882: hand over the temporary unstitched.
@@ -1042,6 +1050,14 @@ impl OffsetExecutive {
                         &mut NotifyState::from_kernel_stores(&mut stores),
                     )?;
                     self.relate_vertex_face(vertex, new_face);
+                    if self.offset_face_history.is_some() {
+                        notify_constructed(
+                            notifications.attributes,
+                            (notifications.original_key_of)(EntityRef::Vertex(vertex)),
+                            (notifications.result_key_of)(EntityRef::Face(new_face)),
+                            ConstructionHistory::Generated(GenerationRole::Corner),
+                        )?;
+                    }
                 }
             }
 

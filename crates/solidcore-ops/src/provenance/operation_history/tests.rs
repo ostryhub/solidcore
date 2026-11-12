@@ -89,6 +89,55 @@ fn coincident_ancestry_does_not_become_a_certified_split() {
         .all(|link| { link.relation == HistoryRelation::Ancestry && link.split.is_empty() }));
 }
 
+#[test]
+fn vertex_seeding_distinguishes_exact_copies_and_aliases() {
+    let source = cube();
+    let order = source.inspection_order().unwrap().unwrap();
+    source.seed_operation_history(&order, 17).unwrap();
+    let moved = translated(&source, 10.0);
+    let order = moved.inspection_order().unwrap().unwrap();
+    let mut mapped = std::collections::BTreeSet::new();
+    for row in moved.read_operation_history(&order, &[HistoryOperand::exact_copy(17)]).unwrap().vertices {
+        let HistoryRow::Known(links) = row else { panic!("expected exact vertex, got {row:?}") };
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].kind, Entity::Vertex);
+        assert_eq!(links[0].relation, HistoryRelation::Identity);
+        assert!(mapped.insert(links[0].index));
+    }
+    assert_eq!(mapped, (0..8).collect());
+
+    let mut aliased = source.inspection_order().unwrap().unwrap();
+    aliased.vertices.push(aliased.vertices[0]);
+    source.seed_operation_history(&aliased, 17).unwrap();
+    let rows = source.read_operation_history(&aliased, &[HistoryOperand::exact_copy(17)]).unwrap().vertices;
+    assert!(matches!(rows[0], HistoryRow::Ambiguous));
+    assert!(matches!(rows[8], HistoryRow::Ambiguous));
+}
+
+#[test]
+fn a_disjoint_union_keeps_face_and_vertex_payloads_in_their_operand_namespaces() {
+    let left = cube();
+    let right = translated(&left, 8.0);
+    for (body, identity) in [(&left, 17), (&right, 18)] {
+        let order = body.inspection_order().unwrap().unwrap();
+        body.seed_operation_history(&order, identity).unwrap();
+    }
+    let union = boolean_pair(&left, &right, BooleanOp::Union, false).unwrap();
+    let order = union.inspection_order().unwrap().unwrap();
+    let history = union.read_operation_history(&order, &[HistoryOperand::direct(17), HistoryOperand::direct(18)]).unwrap();
+    for (kind, rows, count) in [(Entity::Face, history.faces, 6), (Entity::Vertex, history.vertices, 8)] {
+        let mut mapped = std::collections::BTreeSet::new();
+        for row in rows {
+            let HistoryRow::Known(links) = row else { panic!("expected typed occurrence, got {row:?}") };
+            assert_eq!(links.len(), 1, "{links:?}");
+            assert_eq!(links[0].kind, kind);
+            assert!(mapped.insert((links[0].operand, links[0].index)));
+        }
+        let expected = (0..2).flat_map(|operand| (0..count).map(move |index| (operand, index))).collect();
+        assert_eq!(mapped, expected);
+    }
+}
+
 fn cube() -> Body {
     Body::seeded_box([-1.0; 3], [2.0; 3]).unwrap()
 }
