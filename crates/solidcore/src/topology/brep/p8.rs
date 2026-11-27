@@ -459,21 +459,6 @@ pub fn create_planar_faces_with_3d_curves(
     tol_3d: f64,
     fenv: &mut FaceBuildEnv<'_, '_>,
 ) -> Result<Vec<FaceId>> {
-    create_planar_faces_with_source_edges(k, b, region, curves, tol_3d, fenv, None)
-}
-
-type CurveEdgeWitness<'a> = dyn FnMut(&mut Brep, usize, EdgeId) -> Result<()> + 'a;
-
-/// Reports the edge inserted for each input curve, before stitching or cleanup can replace it.
-pub(crate) fn create_planar_faces_with_source_edges(
-    k: &mut Kernel,
-    b: &mut Brep,
-    region: Option<RegionId>,
-    curves: &[Curve],
-    tol_3d: f64,
-    fenv: &mut FaceBuildEnv<'_, '_>,
-    source_edge: Option<&mut CurveEdgeWitness<'_>>,
-) -> Result<Vec<FaceId>> {
     let _ = tol_3d; // SM_REF1(d3DToleranceArg)
 
     // Check for region default.
@@ -489,11 +474,7 @@ pub(crate) fn create_planar_faces_with_source_edges(
         // (the curves themselves go into the new edges upstream: exact copies)
         ordered.push(Some(at(curves, ci)?.clone_for_evaluation()?));
     }
-    let order = &plane.ordered_curves;
-    let mut witness = source_edge.map(|record| move |body: &mut Brep, slot, edge| {
-        record(body, *at(order, slot)?, edge)
-    });
-    let made = create_faces_with_curve_edges(
+    let made = create_faces_with_curves(
         k,
         b,
         region,
@@ -502,7 +483,6 @@ pub(crate) fn create_planar_faces_with_source_edges(
         &plane.orients,
         Some(plane.plane),
         fenv,
-        witness.as_mut().map(|record| record as &mut CurveEdgeWitness<'_>),
     )?;
     Ok(made.faces)
 }
@@ -525,7 +505,7 @@ pub(crate) fn create_planar_faces_with_source_edges(
 /// its end, or a deleted face is not one of the new faces; those of the callees;
 /// [`SolidError::InvalidInput`] without surface or for arrays shorter than the loop
 /// counts; [`SolidError::Unported`] (see the module docs).
-#[allow(clippy::too_many_arguments)] // one upstream routine
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one upstream routine
 pub fn create_faces_with_curves(
     k: &mut Kernel,
     b: &mut Brep,
@@ -535,21 +515,6 @@ pub fn create_faces_with_curves(
     orientations: &[OrientType],
     surface: Option<Surface>,
     fenv: &mut FaceBuildEnv<'_, '_>,
-) -> Result<NewFaces> {
-    create_faces_with_curve_edges(k, b, region, loops, curves_3d, orientations, surface, fenv, None)
-}
-
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one upstream routine
-fn create_faces_with_curve_edges(
-    k: &mut Kernel,
-    b: &mut Brep,
-    region: Option<RegionId>,
-    loops: &[usize],
-    curves_3d: Option<Vec<Option<Curve>>>,
-    orientations: &[OrientType],
-    surface: Option<Surface>,
-    fenv: &mut FaceBuildEnv<'_, '_>,
-    mut source_edge: Option<&mut CurveEdgeWitness<'_>>,
 ) -> Result<NewFaces> {
     // Check for region default.
     let region = region.or_else(|| b.infinite_region());
@@ -686,9 +651,6 @@ fn create_faces_with_curve_edges(
                     &mut made,
                     Some(&mut *fenv.env),
                 )?;
-                if let (Some(record), Some(edge)) = (source_edge.as_deref_mut(), made.edge) {
-                    record(b, slot, edge)?;
-                }
 
                 // A new face must be created when the loop exhausts:
                 if last_edge && made.face.is_none() {

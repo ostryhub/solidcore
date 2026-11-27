@@ -42,6 +42,7 @@
 
 use super::PrimitiveCreation;
 use crate::geom::object::{ConstructionHistory, GenerationRole};
+use std::collections::BTreeMap;
 
 use crate::curve::curve::Curve;
 use crate::curve::ellipse::Ellipse;
@@ -64,7 +65,7 @@ use crate::surface::surface::p4::NoObject;
 use crate::surface::surface::Surface;
 use crate::surface::torus::{Torus, TorusOptions};
 use crate::topology::edge::NotifyEnv;
-use crate::topology::{Brep, FaceId, RegionId};
+use crate::topology::{Brep, EdgeId, FaceId, RegionId};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SweepCurve(u8, crate::geom::extent1d::Extent1d);
@@ -177,6 +178,50 @@ impl LinearSweepHistory<'_> {
             ConstructionHistory::Generated(role),
         )
     }
+
+    /// Both faces must be exact products of this sweep. Only a unique rim for an
+    /// original curve and end is named; stitched splits and ambiguous seams stay unnamed.
+    fn record_rims(
+        &self,
+        result: &mut Brep,
+        walls: &BTreeMap<FaceId, EdgeId>,
+        caps: &[(FaceId, GenerationRole)],
+    ) -> Result<()> {
+        let mut rims = BTreeMap::new();
+        for &(cap, role) in caps {
+            if result.faces().get(cap).is_none() {
+                continue;
+            }
+            for rim in crate::topology::face::p4::edges(result, cap, None, false, None)? {
+                let faces = crate::topology::edge::faces(result, rim, None)?;
+                let wall = match faces.as_slice() {
+                    [first, wall] if *first == cap => wall,
+                    [wall, last] if *last == cap => wall,
+                    _ => continue,
+                };
+                if let Some(&source) = walls.get(wall) {
+                    rims.entry((source, role))
+                        .and_modify(|known| {
+                            if *known != Some(rim) {
+                                *known = None;
+                            }
+                        })
+                        .or_insert(Some(rim));
+                }
+            }
+        }
+        for ((source, role), rim) in rims {
+            if let Some(rim) = rim {
+                result.record_new_operation_history(
+                    self.source,
+                    crate::EntityRef::Edge(source),
+                    crate::EntityRef::Edge(rim),
+                    ConstructionHistory::Generated(role),
+                )?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn record_linear_side(
@@ -185,49 +230,32 @@ fn record_linear_side(
     pass_on: bool,
     history: Option<&LinearSweepHistory<'_>>,
     curve: usize,
+    walls: &mut BTreeMap<FaceId, EdgeId>,
 ) -> Result<()> {
     let made = ignored_or_pass_on(made, pass_on)?;
     if let (Some(face), Some(history)) = (made, history) {
         history.record_side(result, face, curve)?;
+        if let Some(&source) = history.edges.get(curve) {
+            walls.insert(face, source);
+        }
     }
     Ok(())
 }
 
 fn record_linear_caps(
-    k: &mut Kernel,
     result: &mut Brep,
-    region: Option<RegionId>,
-    curves: &[Curve],
+    made: Result<Vec<FaceId>>,
     pass_on: bool,
     history: Option<&LinearSweepHistory<'_>>,
     role: GenerationRole,
-) -> Result<()> {
-    let tolerance = result.tolerance();
-    let made = if let Some(history) = history {
-        with_face_env(k, result, |k, body, fenv| {
-            crate::topology::brep::p8::create_planar_faces_with_source_edges(
-                k, body, region, curves, tolerance, fenv,
-                Some(&mut |body, curve, target| {
-                    let Some(&source) = history.edges.get(curve) else { return Ok(()); };
-                    body.record_new_operation_history(
-                        history.source,
-                        crate::EntityRef::Edge(source),
-                        crate::EntityRef::Edge(target),
-                        ConstructionHistory::Generated(role),
-                    )
-                }),
-            )
-        })
-    } else {
-        planar_faces(k, result, region, curves, tolerance)
-    };
-    let made = ignored_or_pass_on(made, pass_on)?;
-    if let (Some(faces), Some(history)) = (made, history) {
-        for face in faces {
+) -> Result<Vec<FaceId>> {
+    let faces = ignored_or_pass_on(made, pass_on)?.unwrap_or_default();
+    if let Some(history) = history {
+        for &face in &faces {
             history.record(result, face, crate::EntityRef::Face(history.face), role)?;
         }
     }
-    Ok(())
+    Ok(faces)
 }
 
 fn create_face(k: &mut Kernel, b: &mut Brep, surface: Surface, domain: Extent2d) -> Result<()> {
@@ -1263,6 +1291,8 @@ impl PrimitiveCreation {
                 distance = -distance;
             }
             let mut analytic_domain = Extent2d::from_bounds(0.0, 0.0, 1.0, distance);
+            let mut walls = BTreeMap::new();
+            let mut caps = Vec::new();
             for (index, curve) in curves.iter().enumerate() {
                 let interval = match curve.kind() {
                     crate::curve::curve::CurveKind::Line(c) => c.step_interval(),
@@ -1319,7 +1349,7 @@ impl PrimitiveCreation {
                             )?;
                             let domain = cylinder.rev.base().natural_uv_domain();
                             let made = cone_face(k, brep, &cylinder, domain);
-                            record_linear_side(brep, made, p, history.as_ref(), index)?;
+                            record_linear_side(brep, made, p, history.as_ref(), index, &mut walls)?;
                             continue;
                         }
                     }
@@ -1335,7 +1365,7 @@ impl PrimitiveCreation {
                         {
                             let domain = cylinder.rev.base().natural_uv_domain();
                             let made = cone_face(k, brep, &cylinder, domain);
-                            record_linear_side(brep, made, p, history.as_ref(), index)?;
+                            record_linear_side(brep, made, p, history.as_ref(), index, &mut walls)?;
                             continue;
                         }
                     }
@@ -1349,15 +1379,16 @@ impl PrimitiveCreation {
                     ignore_or_pass_on(extrusion.adjust_step_uv_domain(k, &analytic_domain), p)?;
                     let domain = extrusion.base().natural_uv_domain();
                     let made = extrusion_face(k, brep, &extrusion, domain);
-                    record_linear_side(brep, made, p, history.as_ref(), index)?;
+                    record_linear_side(brep, made, p, history.as_ref(), index, &mut walls)?;
                     continue;
                 };
                 let domain = surface.natural_uv_domain_with_nurb(k)?;
                 let made = create_face_id(k, brep, surface, domain);
-                record_linear_side(brep, made, p, history.as_ref(), index)?;
+                record_linear_side(brep, made, p, history.as_ref(), index, &mut walls)?;
             }
             if cap_ends {
-                record_linear_caps(k, brep, self.region(), &curves, p, history.as_ref(), GenerationRole::FirstCap)?;
+                let first = planar_faces(k, brep, self.region(), &curves, brep.tolerance());
+                let first = record_linear_caps(brep, first, p, history.as_ref(), GenerationRole::FirstCap)?;
                 let mut translation = Axis2Placement::IDENTITY;
                 translation.translate(sweep_dir * distance);
                 let mut end_curves = Vec::new();
@@ -1366,9 +1397,17 @@ impl PrimitiveCreation {
                     ignore_or_pass_on(copy.transform(k, &translation, None), p)?;
                     end_curves.push(copy);
                 }
-                record_linear_caps(k, brep, self.region(), &end_curves, p, history.as_ref(), GenerationRole::LastCap)?;
+                let last = planar_faces(k, brep, self.region(), &end_curves, brep.tolerance());
+                let last = record_linear_caps(brep, last, p, history.as_ref(), GenerationRole::LastCap)?;
+                if history.is_some() {
+                    caps.extend(first.into_iter().map(|face| (face, GenerationRole::FirstCap)));
+                    caps.extend(last.into_iter().map(|face| (face, GenerationRole::LastCap)));
+                }
             }
-            ignore_or_pass_on(stitch(k, brep), p)?;
+            let stitched = ignored_or_pass_on(stitch(k, brep), p)?;
+            if let (Some(()), Some(history)) = (stitched, history) {
+                history.record_rims(brep, &walls, &caps)?;
+            }
             brep.set_editing_enabled(false);
             Ok(())
         })();
