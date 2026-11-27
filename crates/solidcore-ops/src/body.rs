@@ -247,6 +247,7 @@ impl Body {
             }
             Ok(())
         })?;
+        *record = record.canonical().map_err(|cause| Error::Record(cause.0.to_owned()))?.brep;
         Self::from_record_seeded(record, true)
     }
 
