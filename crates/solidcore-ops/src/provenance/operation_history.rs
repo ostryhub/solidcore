@@ -357,6 +357,50 @@ impl Provenance for HistoryTag {
 }
 
 impl Body {
+    /// Adds the selected limit to the unique native last-cap witness of a stopped sweep.
+    pub fn register_sweep_limit(&self, limit: &Body, limit_face_index: usize) -> Result<()> {
+        let Some(limit_order) = limit.inspection_order()? else {
+            return Err(crate::Error::Argument);
+        };
+        let Some(limit_tag) =
+            limit.provenance::<HistoryTag>(&limit_order, Entity::Face, limit_face_index)?
+        else {
+            return Ok(());
+        };
+        let Some(order) = self.inspection_order()? else {
+            return Ok(());
+        };
+        let provenance = self.read_provenance::<HistoryTag>(&order)?;
+        let mut caps = provenance
+            .faces
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, tag)| {
+                let tag = tag?;
+                tag.links
+                    .iter()
+                    .any(|link| {
+                        link.continues
+                            && link.relation == HistoryRelation::Generated(GenerationRole::LastCap)
+                    })
+                    .then_some((index, tag))
+            });
+        let Some((index, mut cap)) = caps.next() else {
+            return Ok(());
+        };
+        if caps.next().is_some() || limit_tag.ambiguous || limit_tag.incomplete {
+            return Ok(());
+        }
+        if let Some(contribution) = limit_tag.constructed(
+            ConstructionHistory::Generated(GenerationRole::TerminatingLimit),
+            None,
+        ) {
+            cap.append(&contribution);
+            self.replace_provenance(&order, vec![(Entity::Face, index, Some(cap))])?;
+        }
+        Ok(())
+    }
+
     /// Seeds direct occurrences after the previous operation's history has been read.
     ///
     /// # Errors

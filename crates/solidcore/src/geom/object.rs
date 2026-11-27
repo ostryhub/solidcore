@@ -129,6 +129,8 @@ pub enum GenerationRole {
     FirstCap,
     /// The final cap of a sweep.
     LastCap,
+    /// The limiting occurrence selected to terminate a sweep.
+    TerminatingLimit,
     /// A cap constructed around a source vertex.
     Corner,
 }
@@ -143,6 +145,7 @@ impl GenerationRole {
             Self::Blend => "blend",
             Self::FirstCap => "first-cap",
             Self::LastCap => "last-cap",
+            Self::TerminatingLimit => "terminating-limit",
             Self::Corner => "corner",
         }
     }

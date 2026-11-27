@@ -170,6 +170,70 @@ pub enum Curve {
 }
 
 impl Curve {
+    /// Copy a trimmed spline or ellipse as the exact bounded NURBS used by the kernel.
+    /// Ellipse record intervals use radians. No profile fitting is performed.
+    pub fn from_bounded_parameters(
+        record: &solidcore_record::brep::Curve,
+        interval: [f64; 2],
+        forward: bool,
+    ) -> Result<Self> {
+        use solidcore::curve::from_parameters;
+        use solidcore::nurbs::b_spline_curve_n_lib::TrimMode;
+        if !matches!(
+            record,
+            solidcore_record::brep::Curve::Ellipse { .. }
+                | solidcore_record::brep::Curve::Spline { .. }
+                | solidcore_record::brep::Curve::RationalSpline { .. }
+        ) {
+            return Err(Error::Argument);
+        }
+        let parameters = convert::curve(record).map_err(|_| Error::Argument)?;
+        run("bounded_sweep_curve", |kernel| {
+            let built = from_parameters::from_parameters(kernel, &parameters, interval)?;
+            let Some(base) = built.curve.b_spline_base() else {
+                return Ok(Err(Error::Argument));
+            };
+            let mut spline = base.clone();
+            let mut domain = built.interval;
+            spline.trim(kernel, &mut domain, TrimMode::Silent)?;
+            let degree = spline.degree()?;
+            let (distinct, multiplicities) = spline.knots(None)?;
+            let mut knots: Vec<_> = distinct
+                .into_iter()
+                .zip(multiplicities)
+                .flat_map(|(knot, multiplicity)| std::iter::repeat_n(knot, multiplicity))
+                .collect();
+            let (control, weights) = spline.control_polygon()?;
+            let mut points: Vec<_> = control
+                .into_iter()
+                .enumerate()
+                .map(|(index, point)| {
+                    let weight = weights
+                        .get(index)
+                        .copied()
+                        .filter(|weight| *weight > 0.0)
+                        .unwrap_or(1.0);
+                    [point.x, point.y, point.z, weight]
+                })
+                .collect();
+            if !forward {
+                let Some((&first, &last)) = knots.first().zip(knots.last()) else {
+                    return Ok(Err(Error::Argument));
+                };
+                knots.reverse();
+                for knot in &mut knots {
+                    *knot = first + (last - *knot);
+                }
+                points.reverse();
+            }
+            Ok(Ok(Self::Nurbs {
+                degree,
+                points,
+                knots,
+            }))
+        })?
+    }
+
     /// A planar profile segment placed on `plane` as a sweep curve.
     ///
     /// Lines and arcs stay analytic: a line keeps its two ends, and an arc keeps
@@ -976,22 +1040,57 @@ pub fn loft_with_cap_sources(
     cap: bool,
     sources: [Option<(&Body, FaceId)>; 2],
 ) -> Result<Body> {
+    loft_with_section_options(sections, degree, cap, None, sources)
+}
+
+/// Planar section offset used to construct the inner and outer pipe boundaries.
+#[derive(Clone, Copy)]
+pub struct LoftWall {
+    /// Negative offsets inset the section; positive offsets extend it outward.
+    pub offset: f64,
+    /// Round the offset corners with arcs instead of intersecting their tangents.
+    pub rounded: bool,
+}
+
+/// Loft through the ordered sections and optionally skin actual native planar offset rings.
+pub fn loft_with_section_options(
+    sections: &[Vec<Curve>],
+    degree: u32,
+    cap: bool,
+    wall: Option<LoftWall>,
+    sources: [Option<(&Body, FaceId)>; 2],
+) -> Result<Body> {
     use solidcore::geom::object::{ConstructionHistory, GenerationRole};
     use solidcore::EntityRef;
     if sections.len() < 2 || sections.len() > MAX_CURVES || !(1..=3).contains(&degree) {
         return Err(Error::Argument);
     }
-    let all: Vec<Curve> = sections.iter().flatten().cloned().collect();
     making("loft", |k| {
-        let made = parsed!(parse(k, &all));
         if sections
             .iter()
             .any(|s| s.is_empty() || s.len() > MAX_CURVES)
         {
             return Ok(Err(Error::Argument));
         }
-        let counts: Vec<usize> = sections.iter().map(Vec::len).collect();
-        match create_skin_primitive(k, &counts, &made.refs(), degree as usize, cap) {
+        let mut curves = Vec::new();
+        let mut counts = Vec::with_capacity(sections.len());
+        if let Some(wall) = wall {
+            if !cap || !wall.offset.is_finite() || wall.offset == 0.0 {
+                return Ok(Err(Error::Argument));
+            }
+            for section in sections {
+                let made = parsed!(parse(k, section));
+                let offset = loft_offset_ring(k, &made.curves, wall)?;
+                counts.push(offset.len());
+                curves.extend(offset);
+            }
+        } else {
+            let all: Vec<Curve> = sections.iter().flatten().cloned().collect();
+            curves = parsed!(parse(k, &all)).curves;
+            counts.extend(sections.iter().map(Vec::len));
+        }
+        let refs: Vec<_> = curves.iter().map(Some).collect();
+        match create_skin_primitive(k, &counts, &refs, degree as usize, cap) {
             Ok(mut result) => {
                 for ((faces, source), role) in [
                     (&result.start_faces, sources[0]),
@@ -1025,6 +1124,41 @@ pub fn loft_with_cap_sources(
             Err(e) => Ok(Err(status(e))),
         }
     })
+}
+
+fn loft_offset_ring(
+    k: &mut Kernel,
+    curves: &[KCurve],
+    wall: LoftWall,
+) -> solidcore::Result<Vec<KCurve>> {
+    use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+    use solidcore::primitive::primitive_creation::p1::offset_profile;
+    use solidcore::topology::face::p2::{create_curves_from_face, loops};
+    let mut ring = offset_profile(
+        k,
+        curves,
+        1e-7,
+        wall.offset.abs(),
+        if wall.offset < 0.0 { 1 } else { 2 },
+        wall.rounded,
+        true,
+    )?;
+    let invalid = || {
+        SolidError::invalid_input(
+            "loft",
+            "the offset must make one planar ring with two boundaries",
+        )
+    };
+    let [face] = ring.face_list() else {
+        return Err(invalid());
+    };
+    let face = *face;
+    if loops(&ring, face, false, None)?.len() != 2 {
+        return Err(invalid());
+    }
+    create_curves_from_face(k, &mut ring, face, OrientType::Same, true, false)?
+        .curves_3d
+        .ok_or_else(invalid)
 }
 
 /// A pyramid from the planar `section` (one closed loop of lines, in order) to `apex` (off the
