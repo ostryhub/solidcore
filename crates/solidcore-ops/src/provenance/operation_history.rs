@@ -1,6 +1,7 @@
 //! Immediate construction evidence carried by one keyed application attribute.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use solidcore::geom::attribute::ids;
@@ -70,6 +71,50 @@ pub enum HistoryRelation {
     Ancestry,
 }
 
+/// A witnessed edit in a construction expression, ordered from operand to result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConstructionStage {
+    /// A same-kind edit.
+    Modified,
+    /// A construction with a semantic role.
+    Generated(GenerationRole),
+}
+
+/// A path in the construction expression. Paths share their input prefixes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HistoryStage {
+    depth: u8,
+    stage: ConstructionStage,
+    input: Option<Arc<Self>>,
+}
+
+impl HistoryStage {
+    const MAX_DEPTH: u8 = 64;
+
+    /// The last witnessed edit on this path.
+    pub const fn stage(&self) -> ConstructionStage {
+        self.stage
+    }
+
+    /// The expression to which this edit was applied.
+    pub fn input(&self) -> Option<&Self> {
+        self.input.as_deref()
+    }
+
+    fn append(input: &mut Option<Arc<Self>>, stage: ConstructionStage) -> bool {
+        let depth = input.as_ref().map_or(1, |node| node.depth + 1);
+        if depth > Self::MAX_DEPTH {
+            return false;
+        }
+        *input = Some(Arc::new(Self {
+            depth,
+            stage,
+            input: input.take(),
+        }));
+        true
+    }
+}
+
 /// One branch decision in an execution-local split path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SplitBranch {
@@ -90,6 +135,8 @@ pub struct HistoryLink {
     pub index: usize,
     /// Strength and construction role of the link.
     pub relation: HistoryRelation,
+    /// The complete edit path for an exact relationship.
+    pub expression: Option<Arc<HistoryStage>>,
     /// Ordered split decisions made while constructing the result.
     pub split: Vec<SplitBranch>,
 }
@@ -163,9 +210,19 @@ struct CarriedLink {
     kind: Entity,
     index: usize,
     relation: HistoryRelation,
+    expression: Option<Arc<HistoryStage>>,
     split: Vec<SplitBranch>,
     /// Coincidence may report ancestry but cannot later be upgraded to continuation.
     continues: bool,
+}
+
+impl CarriedLink {
+    fn weaken(&mut self) {
+        self.relation = HistoryRelation::Ancestry;
+        self.expression = None;
+        self.split.clear();
+        self.continues = false;
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -183,6 +240,7 @@ impl HistoryTag {
                 kind,
                 index,
                 relation: HistoryRelation::Ancestry,
+                expression: None,
                 split: Vec::new(),
                 continues: true,
             }],
@@ -201,17 +259,43 @@ impl HistoryTag {
 
     fn modified(&self) -> Self {
         let mut result = self.clone();
-        for link in &mut result.links {
-            if link.continues
-                && matches!(
-                    link.relation,
-                    HistoryRelation::Ancestry | HistoryRelation::Identity
-                )
-            {
-                link.relation = HistoryRelation::Modified;
-            }
-        }
+        result.apply(ConstructionHistory::Modified);
         result
+    }
+
+    fn apply(&mut self, relation: ConstructionHistory) {
+        for link in &mut self.links {
+            if !link.continues {
+                continue;
+            }
+            let stage = match relation {
+                ConstructionHistory::Identity => {
+                    if link.relation == HistoryRelation::Ancestry {
+                        link.relation = HistoryRelation::Identity;
+                    }
+                    continue;
+                }
+                ConstructionHistory::Modified => ConstructionStage::Modified,
+                ConstructionHistory::Generated(role) => ConstructionStage::Generated(role),
+                ConstructionHistory::Ancestry => {
+                    unreachable!("ancestry uses coincident propagation")
+                }
+            };
+            if !HistoryStage::append(&mut link.expression, stage) {
+                self.incomplete = true;
+                link.weaken();
+                continue;
+            }
+            link.relation = match stage {
+                ConstructionStage::Generated(role) => HistoryRelation::Generated(role),
+                ConstructionStage::Modified
+                    if matches!(link.relation, HistoryRelation::Generated(_)) =>
+                {
+                    link.relation
+                }
+                ConstructionStage::Modified => HistoryRelation::Modified,
+            };
+        }
     }
 
     fn split_child(&self, resident: Option<&Self>, witness: Option<SplitBranch>) -> Self {
@@ -236,9 +320,7 @@ impl HistoryTag {
     fn as_ancestry(&self) -> Self {
         let mut ancestry = self.clone();
         for link in &mut ancestry.links {
-            link.relation = HistoryRelation::Ancestry;
-            link.split.clear();
-            link.continues = false;
+            link.weaken();
         }
         ancestry
     }
@@ -327,25 +409,7 @@ impl Provenance for HistoryTag {
             return self.coincident(target);
         }
         let mut constructed = self.clone();
-        for link in &mut constructed.links {
-            if !link.continues {
-                continue;
-            }
-            link.relation = match relation {
-                ConstructionHistory::Ancestry => HistoryRelation::Ancestry,
-                ConstructionHistory::Identity if link.relation == HistoryRelation::Ancestry => {
-                    HistoryRelation::Identity
-                }
-                ConstructionHistory::Identity => link.relation,
-                ConstructionHistory::Modified
-                    if matches!(link.relation, HistoryRelation::Generated(_)) =>
-                {
-                    link.relation
-                }
-                ConstructionHistory::Modified => HistoryRelation::Modified,
-                ConstructionHistory::Generated(role) => HistoryRelation::Generated(role),
-            };
-        }
+        constructed.apply(relation);
         if let Some(existing) =
             target.filter(|existing| *existing != self && *existing != &constructed)
         {
@@ -655,10 +719,9 @@ fn read_rows(
                 let mut relation = source.relation;
                 if source.kind == kind {
                     *counts.entry((operand, source.index)).or_insert(0usize) += 1;
-                    if exact_copy.covers(kind)
-                        && source.continues
-                        && relation == HistoryRelation::Ancestry
-                    {
+                    let is_exact_copy = exact_copy.covers(kind);
+                    let can_promote = source.continues && relation == HistoryRelation::Ancestry;
+                    if is_exact_copy && can_promote {
                         relation = HistoryRelation::Identity;
                     }
                 }
@@ -667,6 +730,7 @@ fn read_rows(
                     kind: source.kind,
                     index: source.index,
                     relation,
+                    expression: source.expression,
                     split: source.split,
                 });
             }
@@ -691,8 +755,11 @@ fn read_rows(
         let single = links.len() == 1;
         for link in &mut *links {
             let unique = counts.get(&(link.operand, link.index)) == Some(&1);
-            if link.relation == HistoryRelation::Identity && !(complete && single && unique) {
+            let is_identity = link.relation == HistoryRelation::Identity;
+            let has_exclusive_coverage = complete && single && unique;
+            if is_identity && !has_exclusive_coverage {
                 link.relation = HistoryRelation::Ancestry;
+                link.expression = None;
             }
         }
         links.sort_unstable();

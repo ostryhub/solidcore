@@ -7,7 +7,7 @@ use solidcore::topology::loopuse::notify_ref;
 use solidcore::EntityRef;
 
 use super::{
-    Body, ConstructionHistory, Entity, GenerationRole, HistoryLink, HistoryOperand,
+    Body, ConstructionHistory, ConstructionStage, Entity, GenerationRole, HistoryLink, HistoryOperand,
     HistoryRelation, HistoryRow, SplitBranch,
 };
 use crate::boolean::{boolean_pair, BooleanOp};
@@ -60,6 +60,45 @@ fn generated_edge_role_survives_copy_and_both_children_of_a_face_split() {
     }
     assert_eq!(counts.len(), 2);
     assert!(counts.values().all(|&count| count == 2));
+}
+
+// A later generation must preserve the earlier construction after its temporary body is gone.
+#[test]
+fn a_generated_edge_keeps_the_edited_wall_as_its_construction_input() {
+    let source = cube();
+    let order = source.inspection_order().unwrap().unwrap();
+    source.seed_operation_history(&order, 17).unwrap();
+    let stock = cube();
+    let wall = first_face(&stock);
+    let stock = notify_between(source, EntityRef::Edge(order.edges[0]), stock, wall, |env, from, to| {
+        notify_constructed(env, from, to, ConstructionHistory::Generated(GenerationRole::Side))
+    });
+    let trimmed = cube();
+    let face = first_face(&trimmed);
+    let trimmed = notify_between(stock, wall, trimmed, face, |env, from, to| {
+        notify_constructed(env, from, to, ConstructionHistory::Modified)
+    });
+    let result = cube();
+    let order = result.inspection_order().unwrap().unwrap();
+    let occurrence = EntityRef::Edge(order.edges[0]);
+    let result = notify_between(trimmed, face, result, occurrence, |env, from, to| {
+        notify_constructed(env, from, to, ConstructionHistory::Generated(GenerationRole::LastCap))
+    });
+    let history = result.read_operation_history(&order, &[HistoryOperand::direct(17)]).unwrap();
+    let HistoryRow::Known(links) = &history.edges[0] else {
+        panic!("expected a witnessed construction, got {:?}", history.edges[0]);
+    };
+    let [link] = links.as_slice() else {
+        panic!("expected one originating operand edge");
+    };
+    assert_eq!((link.operand, link.kind, link.index), (0, Entity::Edge, 0));
+    let rim = link.expression.as_deref().unwrap();
+    let edit = rim.input().unwrap();
+    let wall = edit.input().unwrap();
+    assert_eq!(rim.stage(), ConstructionStage::Generated(GenerationRole::LastCap));
+    assert_eq!(edit.stage(), ConstructionStage::Modified);
+    assert_eq!(wall.stage(), ConstructionStage::Generated(GenerationRole::Side));
+    assert!(wall.input().is_none());
 }
 
 #[test]

@@ -19,8 +19,8 @@ mod operation_history;
 pub(crate) use operation_history::record_generated_contribution;
 
 pub use operation_history::{
-    HistoryAddress, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow, OperationHistory,
-    SplitBranch,
+    ConstructionStage, HistoryAddress, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow,
+    HistoryStage, OperationHistory, SplitBranch,
 };
 pub use solidcore::geom::object::{ConstructionHistory, GenerationRole};
 
