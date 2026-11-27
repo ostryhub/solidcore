@@ -356,6 +356,25 @@ impl Provenance for HistoryTag {
     }
 }
 
+pub(crate) fn record_generated_contribution(
+    result: &mut solidcore::Brep,
+    source: &solidcore::Brep,
+    from: solidcore::EntityRef,
+    to: solidcore::EntityRef,
+    role: GenerationRole,
+) -> solidcore::Result<()> {
+    let Some(contribution) = super::read::<HistoryTag>(source, from).and_then(|tag| {
+        tag.constructed(ConstructionHistory::Generated(role), None)
+    }) else {
+        return Ok(());
+    };
+    let mut tag = super::read::<HistoryTag>(result, to).unwrap_or_else(|| contribution.clone());
+    tag.append(&contribution);
+    super::attach(result, to, tag).map_err(|_| {
+        solidcore::SolidError::invalid_input("construction history", "invalid result occurrence")
+    })
+}
+
 impl Body {
     /// Adds the selected limit to the unique native last-cap witness of a stopped sweep.
     pub fn register_sweep_limit(&self, limit: &Body, limit_face_index: usize) -> Result<()> {
@@ -399,6 +418,43 @@ impl Body {
             self.replace_provenance(&order, vec![(Entity::Face, index, Some(cap))])?;
         }
         Ok(())
+    }
+
+    /// Adds directly used rail edges to faces created as walls by a native linear or rotational sweep.
+    pub fn register_exact_sweep_rail(&self, rail: &Body, edges: &[usize]) -> Result<()> {
+        let Some(rail_order) = rail.inspection_order()? else {
+            return Err(crate::Error::Argument);
+        };
+        let Some(order) = self.inspection_order()? else {
+            return Ok(());
+        };
+        let rail_tags = rail.read_provenance::<HistoryTag>(&rail_order)?;
+        let mut contributions = Vec::new();
+        for &index in edges {
+            if let Some(tag) = rail_tags.edges.get(index).and_then(Option::as_ref) {
+                if let Some(side) = tag.constructed(ConstructionHistory::Generated(GenerationRole::Side), None) {
+                    contributions.push(side);
+                }
+            }
+        }
+        if contributions.is_empty() {
+            return Ok(());
+        }
+        let history = self.read_provenance::<HistoryTag>(&order)?;
+        let updates = history.faces.into_iter().enumerate().filter_map(|(index, tag)| {
+            let mut tag = tag?;
+            let is_side = tag.links.iter().any(|link| {
+                link.continues && link.relation == HistoryRelation::Generated(GenerationRole::Side)
+            });
+            if !is_side {
+                return None;
+            }
+            for contribution in &contributions {
+                tag.append(contribution);
+            }
+            Some((Entity::Face, index, Some(tag)))
+        }).collect();
+        self.replace_provenance(&order, updates)
     }
 
     pub(crate) fn copy_part_history(

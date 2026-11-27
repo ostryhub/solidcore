@@ -127,6 +127,29 @@ pub fn sweep_along_segments(
     cap: bool,
     tol: &PathTolerances,
 ) -> Result<(Brep, [Transform; 3])> {
+    sweep_along_segments_with_history(k, profile, segments, cap, tol, |_, _, _| Ok(()))
+}
+
+/// The native operation that produced a face before the swept pieces are stitched.
+#[derive(Clone, Copy)]
+pub enum SegmentFeature {
+    /// The initial cap.
+    FirstCap,
+    /// A wall produced by an individual traversal segment.
+    Wall(usize),
+    /// The final cap.
+    LastCap,
+}
+
+/// Sweeps exact pieces and reports their newly built faces before stitching.
+pub fn sweep_along_segments_with_history(
+    k: &mut Kernel,
+    profile: &[Curve],
+    segments: &[Segment],
+    cap: bool,
+    tol: &PathTolerances,
+    mut record: impl FnMut(&mut Brep, SegmentFeature, &[FaceId]) -> Result<()>,
+) -> Result<(Brep, [Transform; 3])> {
     if segments_join(segments, tol) != PathShape::Is(()) {
         return Err(SolidError::invalid_input(
             OP,
@@ -140,7 +163,7 @@ pub fn sweep_along_segments(
     let mut starts = Vec::new();
     let mut lengths = Vec::new();
     let mut total = 0.0;
-    for g in segments {
+    for (index, g) in segments.iter().enumerate() {
         starts.push(m);
         let l = g.length()?;
         lengths.push(l);
@@ -167,20 +190,22 @@ pub fn sweep_along_segments(
         let mut env = state.env(None);
         let key_of = env.key_of;
         let this_face = |f: FaceId| key_of(EntityRef::Face(f));
-        let (_, copied) = copy_faces(k, &mut piece, &faces, &mut b, false, &this_face, &mut env)?;
+        let (targets, copied) = copy_faces(k, &mut piece, &faces, &mut b, false, &this_face, &mut env)?;
         if !copied {
             return Err(SolidError::sm_err("CopyFaces"));
         }
+        record(&mut b, SegmentFeature::Wall(index), &targets)?;
         m = carry(g, &m, 1.0);
     }
     if cap {
         // The caps: the profile where the path starts and where it ends.
-        for at in [start, m] {
+        for (at, feature) in [(start, SegmentFeature::FirstCap), (m, SegmentFeature::LastCap)] {
             let section = carried(k, profile, &at)?;
             let (region, tol) = (b.infinite_region(), b.tolerance());
-            build_faces(&mut b, |b, fenv| {
+            let faces = build_faces(&mut b, |b, fenv| {
                 create_planar_faces_with_3d_curves(k, b, region, &section, tol, fenv)
             })?;
+            record(&mut b, feature, &faces)?;
         }
     }
     stitch_and_orient(k, &mut b, &StitchAndOrientOptions::default())?;

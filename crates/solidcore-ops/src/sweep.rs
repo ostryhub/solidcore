@@ -40,7 +40,7 @@ use solidcore::sweep::directed;
 use solidcore::sweep::extrude::{self as kextrude, Draft, ExtrudeTolerances};
 use solidcore::sweep::screw;
 use solidcore::sweep::segments::{
-    build_faces, line_placements, sweep_along_segments, turn_placements,
+    build_faces, line_placements, sweep_along_segments_with_history, turn_placements, SegmentFeature,
 };
 use solidcore::topology::brep::p1::ParallelProjectionOptions;
 use solidcore::topology::brep::p3::new_brep;
@@ -894,6 +894,58 @@ pub fn sweep_placed(
     frame: SweepFrame,
     cap: bool,
 ) -> Result<(Body, [Affine; 3], SweepRoute)> {
+    sweep_placed_with_history(profile, path, frame, cap, None)
+}
+
+/// The original native occurrences corresponding to ordered sweep inputs.
+pub struct SweepHistorySources<'a> {
+    /// Original profile body and selected face when there is one.
+    pub profile: Option<(&'a Body, FaceId)>,
+    /// Single generating boundary when the input has one curve.
+    pub profile_edge: Option<(&'a Body, solidcore::EdgeId)>,
+    /// Path owner and ordered native edges.
+    pub rail: (&'a Body, &'a [solidcore::EdgeId]),
+}
+
+/// Sweeps a profile and records constructive cap and rail facts beside the native witnesses.
+pub fn sweep_placed_with_history(
+    profile: &[Curve],
+    path: &[Curve],
+    frame: SweepFrame,
+    cap: bool,
+    sources: Option<SweepHistorySources<'_>>,
+) -> Result<(Body, [Affine; 3], SweepRoute)> {
+    use solidcore::geom::object::GenerationRole;
+    use solidcore::EntityRef;
+
+    let contribute = |b: &mut Brep, faces: &[FaceId], source: &Body, entity: EntityRef, role| {
+        let source = source.lock();
+        for &face in faces {
+            crate::provenance::record_generated_contribution(b, &source, entity, EntityRef::Face(face), role)?;
+        }
+        Ok(())
+    };
+    let record = |b: &mut Brep, feature, faces: &[FaceId]| {
+        let Some(sources) = &sources else { return Ok(()); };
+        match feature {
+            SegmentFeature::FirstCap | SegmentFeature::LastCap => {
+                if let Some((source, face)) = sources.profile {
+                    let role = if matches!(feature, SegmentFeature::FirstCap) { GenerationRole::FirstCap } else { GenerationRole::LastCap };
+                    contribute(b, faces, source, EntityRef::Face(face), role)?;
+                }
+            }
+            SegmentFeature::Wall(index) => {
+                let (source, edges) = sources.rail;
+                if let Some(&edge) = edges.get(index) {
+                    contribute(b, faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
+                }
+                if let Some((source, edge)) = sources.profile_edge {
+                    contribute(b, faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
+                }
+            }
+        }
+        Ok(())
+    };
     let mut placed = unplaced();
     let mut route = SweepRoute::Curve(frame);
     let expect = if cap { Expect::SOLID } else { Expect::FACES };
@@ -942,7 +994,7 @@ pub fn sweep_placed(
             }
             match path::path_as_segments(k, pieces, &PATH)? {
                 PathShape::Is(segs) => {
-                    return match sweep_along_segments(k, &made.curves, &segs, cap, &PATH) {
+                    return match sweep_along_segments_with_history(k, &made.curves, &segs, cap, &PATH, record) {
                         Ok((b, motions)) => {
                             placed = motions.map(|t| Affine::of(&t));
                             route = SweepRoute::Segments;
@@ -1010,7 +1062,21 @@ pub fn sweep_placed(
         for (m, p) in placed.iter_mut().zip(&r.placements) {
             *m = Affine::of(&Transform::of_placement(p));
         }
-        let mut b = r.sweep.brep;
+        let mut result = r.sweep;
+        if frame == SweepFrame::Translate {
+            record(&mut result.brep, SegmentFeature::FirstCap, &result.start_faces)?;
+            record(&mut result.brep, SegmentFeature::LastCap, &result.end_faces)?;
+            if let Some(sources) = &sources {
+                let (source, edges) = sources.rail;
+                for &edge in edges {
+                    contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
+                }
+                if let Some((source, edge)) = sources.profile_edge {
+                    contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
+                }
+            }
+        }
+        let mut b = result.brep;
         if closed {
             let tol = b.tolerance();
             match stitch_faces(k, &mut b, tol, None, false) {
@@ -1060,6 +1126,18 @@ pub fn loft_with_section_options(
     wall: Option<LoftWall>,
     sources: [Option<(&Body, FaceId)>; 2],
 ) -> Result<Body> {
+    loft_with_source_history(sections, degree, cap, wall, sources, &[])
+}
+
+/// Carries native cap and certified single-edge section wall correspondence through skinning.
+pub fn loft_with_source_history(
+    sections: &[Vec<Curve>],
+    degree: u32,
+    cap: bool,
+    wall: Option<LoftWall>,
+    sources: [Option<(&Body, FaceId)>; 2],
+    single_edges: &[(&Body, solidcore::EdgeId)],
+) -> Result<Body> {
     use solidcore::geom::object::{ConstructionHistory, GenerationRole};
     use solidcore::EntityRef;
     if sections.len() < 2 || sections.len() > MAX_CURVES || !(1..=3).contains(&degree) {
@@ -1075,7 +1153,7 @@ pub fn loft_with_section_options(
         let mut curves = Vec::new();
         let mut counts = Vec::with_capacity(sections.len());
         if let Some(wall) = wall {
-            if !cap || !wall.offset.is_finite() || wall.offset == 0.0 {
+            if !wall.offset.is_finite() || wall.offset == 0.0 {
                 return Ok(Err(Error::Argument));
             }
             for section in sections {
@@ -1113,6 +1191,19 @@ pub fn loft_with_section_options(
                             EntityRef::Face(face),
                             ConstructionHistory::Generated(role),
                         )?;
+                    }
+                }
+                if wall.is_none() && sections.iter().all(|section| section.len() == 1) {
+                    if let [side] = result.side_faces.as_slice() {
+                        for (body, edge) in single_edges {
+                            crate::provenance::record_generated_contribution(
+                                &mut result.brep,
+                                &body.lock(),
+                                EntityRef::Edge(*edge),
+                                EntityRef::Face(*side),
+                                GenerationRole::Side,
+                            )?;
+                        }
                     }
                 }
                 finish(

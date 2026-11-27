@@ -16,6 +16,8 @@ use solidcore::{Brep, EntityRef};
 
 mod operation_history;
 
+pub(crate) use operation_history::record_generated_contribution;
+
 pub use operation_history::{
     HistoryAddress, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow, OperationHistory,
     SplitBranch,
