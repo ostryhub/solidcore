@@ -341,34 +341,42 @@ impl Body {
         })
     }
 
-    /// The native parameter of a point a signed arc length from an edge endpoint. The
-    /// caller chooses the endpoint from its ordered traversal.
-    pub fn edge_parameter_at_length(
+    /// Point and directed tangent on the same native curve used by the arc length solve.
+    pub fn edge_frame_at_length(
         &self,
         order: &Order,
         edge: usize,
         distance: f64,
         forward: bool,
-    ) -> Result<f64> {
+        at_end: bool,
+    ) -> Result<(Vec3, Vec3)> {
         let id = order::edge(order, edge)?;
-        with_body("edge_parameter_at_length", self, |k, b| {
+        with_body("edge_frame_at_length", self, |k, b| {
             let interval = edge::interval(b, id)?;
             let Some(curve) = edge::evaluation_curve(b, id)? else {
                 return Ok(Err(Error::Argument));
             };
-            let (start, length) = if forward {
-                (interval.min(), distance)
+            let (start, end, length) = if forward {
+                (interval.min(), interval.max(), distance)
             } else {
-                (interval.max(), -distance)
+                (interval.max(), interval.min(), -distance)
             };
-            if distance == 0.0 {
-                return Ok(Ok(start));
-            }
-            let sample = curve.find_parameter_at_arc_length(k, start, length)?;
-            if !sample.converged || !sample.end_param.is_finite() {
-                return Ok(Err(Error::Argument));
-            }
-            Ok(Ok(sample.end_param.clamp(interval.min(), interval.max())))
+            let parameter = if at_end {
+                end
+            } else if distance == 0.0 {
+                start
+            } else {
+                let sample = curve.find_parameter_at_arc_length(k, start, length)?;
+                if !sample.converged || !sample.end_param.is_finite() {
+                    return Ok(Err(Error::Argument));
+                }
+                sample.end_param.clamp(interval.min(), interval.max())
+            };
+            let from_left = if distance == 0.0 { !forward } else { forward };
+            let mut point_and_tangent = [Vec3::ZERO; 2];
+            curve.evaluate_into(k, parameter, from_left, true, &mut point_and_tangent)?;
+            let [point, tangent] = point_and_tangent;
+            Ok(Ok((point, if forward { tangent } else { -tangent })))
         })?
     }
 
