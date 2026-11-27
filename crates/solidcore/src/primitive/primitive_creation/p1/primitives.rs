@@ -65,7 +65,7 @@ use crate::surface::surface::p4::NoObject;
 use crate::surface::surface::Surface;
 use crate::surface::torus::{Torus, TorusOptions};
 use crate::topology::edge::NotifyEnv;
-use crate::topology::{Brep, EdgeId, FaceId, RegionId};
+use crate::topology::{Brep, EdgeId, FaceId, RegionId, VertexId};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SweepCurve(u8, crate::geom::extent1d::Extent1d);
@@ -179,9 +179,8 @@ impl LinearSweepHistory<'_> {
         )
     }
 
-    /// Both faces must be exact products of this sweep. Only a unique rim for an
-    /// original curve and end is named; stitched splits and ambiguous seams stay unnamed.
-    fn record_rims(
+    /// Name the finished edges only after stitch certifies exact face and endpoint incidence.
+    fn record_edges(
         &self,
         result: &mut Brep,
         walls: &BTreeMap<FaceId, EdgeId>,
@@ -210,18 +209,105 @@ impl LinearSweepHistory<'_> {
                 }
             }
         }
-        for ((source, role), rim) in rims {
-            if let Some(rim) = rim {
+        let rims: BTreeMap<_, _> = rims
+            .into_iter()
+            .filter_map(|(key, edge)| edge.map(|edge| (key, edge)))
+            .collect();
+        for (&(source, role), &rim) in &rims {
+            result.record_new_operation_history(
+                self.source,
+                crate::EntityRef::Edge(source),
+                crate::EntityRef::Edge(rim),
+                ConstructionHistory::Generated(role),
+            )?;
+        }
+        self.record_longitudinal_edges(result, walls, &rims)
+    }
+
+    fn record_longitudinal_edges(
+        &self,
+        result: &mut Brep,
+        walls: &BTreeMap<FaceId, EdgeId>,
+        rims: &BTreeMap<(EdgeId, GenerationRole), EdgeId>,
+    ) -> Result<()> {
+        use crate::topology::{edge, face, vertex};
+        let mut corners = BTreeMap::new();
+        for (&wall, &source) in walls {
+            if result.faces().get(wall).is_none() {
+                continue;
+            }
+            for occurrence in face::p4::edges(result, wall, None, false, None)? {
+                let faces = edge::faces(result, occurrence, None)?;
+                let [first, other] = faces.as_slice() else {
+                    continue;
+                };
+                // Visit each two-wall edge once. A periodic seam has only one distinct wall.
+                if *first != wall {
+                    continue;
+                }
+                let Some(&other_source) = walls.get(other).filter(|&&edge| edge != source) else {
+                    continue;
+                };
+                let Some(corner) = shared_vertex(self.source, source, other_source)? else {
+                    continue;
+                };
+                if vertex::edges(self.source, corner, Some(self.face))?.len() != 2 {
+                    continue;
+                }
+                let rim_vertex = |role| -> Result<Option<VertexId>> {
+                    match (rims.get(&(source, role)), rims.get(&(other_source, role))) {
+                        (Some(&left), Some(&right)) => shared_vertex(result, left, right),
+                        _ => Ok(None),
+                    }
+                };
+                let (Some(first), Some(last)) = (
+                    rim_vertex(GenerationRole::FirstCap)?,
+                    rim_vertex(GenerationRole::LastCap)?,
+                ) else {
+                    continue;
+                };
+                let endpoints = edge::vertices(result, occurrence, None)?;
+                if first != last
+                    && endpoints.len() == 2
+                    && endpoints.contains(&Some(first))
+                    && endpoints.contains(&Some(last))
+                {
+                    corners
+                        .entry(corner)
+                        .and_modify(|known| {
+                            if *known != Some(occurrence) {
+                                *known = None;
+                            }
+                        })
+                        .or_insert(Some(occurrence));
+                }
+            }
+        }
+        for (corner, occurrence) in corners {
+            if let Some(occurrence) = occurrence {
                 result.record_new_operation_history(
                     self.source,
-                    crate::EntityRef::Edge(source),
-                    crate::EntityRef::Edge(rim),
-                    ConstructionHistory::Generated(role),
+                    crate::EntityRef::Vertex(corner),
+                    crate::EntityRef::Edge(occurrence),
+                    ConstructionHistory::Generated(GenerationRole::Side),
                 )?;
             }
         }
         Ok(())
     }
+}
+
+/// Two exact native edges meet unambiguously only when they share one vertex.
+fn shared_vertex(brep: &Brep, left: EdgeId, right: EdgeId) -> Result<Option<VertexId>> {
+    use crate::topology::edge::vertices;
+    let left = vertices(brep, left, None)?;
+    let right = vertices(brep, right, None)?;
+    let mut shared = left
+        .into_iter()
+        .flatten()
+        .filter(|vertex| right.contains(&Some(*vertex)));
+    let first = shared.next();
+    Ok(if shared.next().is_none() { first } else { None })
 }
 
 fn record_linear_side(
@@ -1406,7 +1492,7 @@ impl PrimitiveCreation {
             }
             let stitched = ignored_or_pass_on(stitch(k, brep), p)?;
             if let (Some(()), Some(history)) = (stitched, history) {
-                history.record_rims(brep, &walls, &caps)?;
+                history.record_edges(brep, &walls, &caps)?;
             }
             brep.set_editing_enabled(false);
             Ok(())
