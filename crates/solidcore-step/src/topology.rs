@@ -109,6 +109,10 @@ pub struct Solid {
     /// The file's face entity (ADVANCED_FACE, FACE_SURFACE) of each of the record's faces, in
     /// the record's face order.
     pub face_origin: Vec<u64>,
+    /// Exact EDGE_CURVE entity for each record edge, if it was read from one.
+    pub edge_origin: Vec<Option<u64>>,
+    /// Exact VERTEX_POINT entity for each record vertex, if it was read from one.
+    pub vertex_origin: Vec<Option<u64>>,
     /// No closed shell: a surface model of open shells only.
     pub sheet: bool,
     /// What was repaired or noted on the way (faces whose same_sense disagreed with their
@@ -139,6 +143,22 @@ fn entity(ex: &Exchange, id: u64) -> R<&Entity> {
 
 fn rid(p: Option<&Param>, what: &str) -> R<u64> {
     p.and_then(Param::as_ref_id).ok_or_else(|| format!("{what}: expected a reference"))
+}
+
+fn entity_origins(count: usize, old_to_record: &[u32], origins: impl Iterator<Item = (u64, u32)>) -> Vec<Option<u64>> {
+    let mut mapped = vec![None; count];
+    let mut ambiguous = HashSet::new();
+    for (id, old) in origins {
+        let Some(&record) = old_to_record.get(old as usize) else { continue };
+        let Some(entry) = mapped.get_mut(record as usize) else { continue };
+        if entry.is_some() || ambiguous.contains(&record) {
+            *entry = None;
+            ambiguous.insert(record);
+        } else {
+            *entry = Some(id);
+        }
+    }
+    mapped
 }
 
 fn refs(p: Option<&Param>, what: &str) -> R<Vec<u64>> {
@@ -1520,7 +1540,12 @@ impl<'b, 'a> Builder<'b, 'a> {
         let brep = Brep { version: brep::VERSION, tolerance: self.tol, regions, shells: out_shells, faces, edges, vertices };
         solidcore_ops::record_check::validate(&brep).map_err(|e| format!("the record is invalid: {e}"))?;
         solidcore_ops::record_check::agreement(&brep).map_err(|e| format!("the record's geometry disagrees: {e}"))?;
-        Ok(Solid { item, name, product: None, brep, face_origin, sheet, notes, turned: turned_faces })
+        let edge_origin = entity_origins(brep.edges.len(), &edge_new,
+            self.edge_ids.iter().map(|(&id, &(slot, _))| (id, slot)));
+        let vertex_origin = entity_origins(brep.vertices.len(), &vertex_new, self.vertex_ids.iter()
+            .filter(|(id, _)| self.ex.get(**id).is_some_and(|entity| entity.name() == "VERTEX_POINT"))
+            .map(|(&id, &slot)| (id, slot)));
+        Ok(Solid { item, name, product: None, brep, face_origin, edge_origin, vertex_origin, sheet, notes, turned: turned_faces })
     }
 
     /// Every edge of the shell's faces used at least twice among them.

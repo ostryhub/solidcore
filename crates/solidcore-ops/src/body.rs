@@ -35,6 +35,12 @@ use crate::{Error, Result};
 #[derive(Debug)]
 pub struct Body(Mutex<Brep>);
 
+/// Source slots in the incoming wire record for the canonical conversion order.
+pub struct WireRecordOrigins {
+    pub edges: Vec<u32>,
+    pub vertices: Vec<u32>,
+}
+
 impl Body {
     /// A body the kernel made.
     #[must_use]
@@ -227,6 +233,12 @@ impl Body {
     /// Builds a wire/point record from authored analytic forms. The kernel constructs
     /// the exact rational representation of trimmed conics before portable B-rep admission.
     pub fn from_wire_record_seeded(record: &mut Record) -> Result<(Body, Order)> {
+        let (body, order, _) = Self::from_wire_record_seeded_with_origins(record)?;
+        Ok((body, order))
+    }
+
+    /// Also returns the input record slot of each canonical edge and vertex.
+    pub fn from_wire_record_seeded_with_origins(record: &mut Record) -> Result<(Body, Order, WireRecordOrigins)> {
         run("wire conic forms", |kernel| {
             for edge in &mut record.edges {
                 if edge.nurbs.is_some()
@@ -247,8 +259,10 @@ impl Body {
             }
             Ok(())
         })?;
-        *record = record.canonical().map_err(|cause| Error::Record(cause.0.to_owned()))?.brep;
-        Self::from_record_seeded(record, true)
+        let part = record.canonical().map_err(|cause| Error::Record(cause.0.to_owned()))?;
+        *record = part.brep;
+        let (body, order) = Self::from_record_seeded(record, true)?;
+        Ok((body, order, WireRecordOrigins { edges: part.edges, vertices: part.vertices }))
     }
 
     fn convert_record(record: &Record, trusted: bool, seeded: bool) -> Result<(Body, Order)> {
