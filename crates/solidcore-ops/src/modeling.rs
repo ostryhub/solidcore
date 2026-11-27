@@ -160,6 +160,46 @@ impl Body {
         Ok(Self::new(sheet))
     }
 
+    /// Copies the exact trimmed limiting sheet with its chosen source face.
+    pub fn trimmed_limit_sheet(&self, source_face: solidcore::FaceId) -> Result<Self> {
+        use solidcore::geom::object::{ConstructionHistory, GenerationRole};
+        let sheet = with_cached_body("trimmed_limit_sheet", self, |kernel, source| {
+            seed_command(kernel);
+            let (mut sheet, face) = copy_profile_face(kernel, source, source_face)?;
+            if sheet.attribute_store().has_operation_history() {
+                sheet.mark_operation_history(
+                    solidcore::EntityRef::Face(face),
+                    ConstructionHistory::Generated(GenerationRole::TerminatingLimit),
+                )?;
+            }
+            Ok(sheet)
+        })?;
+        Ok(Self::new(sheet))
+    }
+
+    /// Separates bounded material components through the canonical record's part maps.
+    pub fn separate_material_components(self, preserve_history: bool) -> Result<Vec<Self>> {
+        let Some((record, source_order)) = self.inspection_record()? else {
+            return Ok(Vec::new());
+        };
+        let regions = record.material_regions();
+        if regions.len() == 1 {
+            return Ok(vec![self]);
+        }
+        regions
+            .into_iter()
+            .map(|region| {
+                let part = record.part(&[region]).map_err(|_| Error::Argument)?;
+                part.brep.validate().map_err(|_| Error::Argument)?;
+                let (body, order) = Self::from_record_seeded(&part.brep, true)?;
+                if preserve_history {
+                    self.copy_part_history(&source_order, &body, &order, &part)?;
+                }
+                Ok(body)
+            })
+            .collect()
+    }
+
     /// Sweeps a trimmed face between two signed levels along a unit direction.
     /// When no direction is supplied, use the face's outward normal.
     pub fn extruded_face(

@@ -401,6 +401,48 @@ impl Body {
         Ok(())
     }
 
+    pub(crate) fn copy_part_history(
+        &self,
+        source_order: &Order,
+        destination: &Body,
+        destination_order: &Order,
+        part: &solidcore_record::brep::part::Part,
+    ) -> Result<()> {
+        let source = self.read_provenance::<HistoryTag>(source_order)?;
+        let mut updates = Vec::new();
+        for (kind, count, indices, tags) in [
+            (
+                Entity::Face,
+                destination_order.faces.len(),
+                &part.faces,
+                &source.faces,
+            ),
+            (
+                Entity::Edge,
+                destination_order.edges.len(),
+                &part.edges,
+                &source.edges,
+            ),
+            (
+                Entity::Vertex,
+                destination_order.vertices.len(),
+                &part.vertices,
+                &source.vertices,
+            ),
+        ] {
+            if count != indices.len() {
+                return Err(crate::Error::Argument);
+            }
+            for (target, &index) in indices.iter().enumerate() {
+                let tag = tags.get(index as usize).ok_or(crate::Error::Argument)?;
+                if let Some(tag) = tag {
+                    updates.push((kind, target, Some(tag.clone())));
+                }
+            }
+        }
+        destination.replace_provenance(destination_order, updates)
+    }
+
     /// Seeds direct occurrences after the previous operation's history has been read.
     ///
     /// # Errors
