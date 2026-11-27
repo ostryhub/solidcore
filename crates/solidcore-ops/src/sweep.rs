@@ -317,6 +317,10 @@ fn coord_ok(p: &[f64]) -> bool {
     p.iter().all(|x| x.is_finite() && x.abs() <= MAX_COORD)
 }
 
+fn components(point: Vec3) -> [f64; 3] {
+    [point.x, point.y, point.z]
+}
+
 fn v3(p: [f64; 3]) -> Vec3 {
     Vec3::new(p[0], p[1], p[2])
 }
@@ -753,6 +757,53 @@ fn unplaced() -> [Affine; 3] {
     [Affine::of(&Transform::IDENTITY); 3]
 }
 
+/// An exact native path classification that can sweep existing profile topology.
+pub enum ExactSweepMotion {
+    /// A certified straight path.
+    Line {
+        /// The path tangent, directed from its start.
+        direction: [f64; 3],
+        /// Model-space displacement along the tangent.
+        length: f64,
+    },
+    /// A certified circular path subtending this angle in degrees.
+    Arc {
+        /// The circle center.
+        origin: [f64; 3],
+        /// Normal of the oriented circular path.
+        axis: [f64; 3],
+        /// Positive angular span measured about the oriented axis.
+        angle_degrees: f64,
+    },
+}
+
+/// Certifies an exact straight or circular placement without creating a provisional body.
+pub fn exact_sweep_motion(
+    path_curves: &[Curve],
+    frame: SweepFrame,
+) -> Result<Option<ExactSweepMotion>> {
+    run("exact_sweep_motion", |k| {
+        let along = parsed!(parse(k, path_curves));
+        let refs: Vec<&KCurve> = along.curves.iter().collect();
+        if let PathShape::Is(line) = path::path_as_line(k, &refs, &PATH)? {
+            return Ok(Ok(Some(ExactSweepMotion::Line {
+                direction: components(line.direction),
+                length: line.length,
+            })));
+        }
+        if frame == SweepFrame::Follow {
+            if let PathShape::Is(arc) = path::path_as_arc(k, &along.pieces, &PATH)? {
+                return Ok(Ok(Some(ExactSweepMotion::Arc {
+                    origin: components(arc.centre),
+                    axis: components(arc.axis),
+                    angle_degrees: degrees(arc.angle).min(360.0),
+                })));
+            }
+        }
+        Ok(Ok(None))
+    })?
+}
+
 /// `profile` swept along `path`, with the rigid motions that placed it at the start, half way
 /// and the end, and the route taken ([`SweepRoute`]). Along a path proved straight the sweep
 /// is the linear sweep; with [`SweepFrame::Follow`], along arcs proved about one axis the
@@ -915,6 +966,18 @@ pub fn sweep_placed(
 /// [`Error::Argument`] for a section or number refused; the kernel's status; [`Error::Empty`],
 /// [`Error::NotSolid`].
 pub fn loft(sections: &[Vec<Curve>], degree: u32, cap: bool) -> Result<Body> {
+    loft_with_cap_sources(sections, degree, cap, [None, None])
+}
+
+/// Loft with positive cap correspondence from the construction's native start and end lists.
+pub fn loft_with_cap_sources(
+    sections: &[Vec<Curve>],
+    degree: u32,
+    cap: bool,
+    sources: [Option<(&Body, FaceId)>; 2],
+) -> Result<Body> {
+    use solidcore::geom::object::{ConstructionHistory, GenerationRole};
+    use solidcore::EntityRef;
     if sections.len() < 2 || sections.len() > MAX_CURVES || !(1..=3).contains(&degree) {
         return Err(Error::Argument);
     }
@@ -929,7 +992,36 @@ pub fn loft(sections: &[Vec<Curve>], degree: u32, cap: bool) -> Result<Body> {
         }
         let counts: Vec<usize> = sections.iter().map(Vec::len).collect();
         match create_skin_primitive(k, &counts, &made.refs(), degree as usize, cap) {
-            Ok(r) => finish(k, r.brep, if cap { Expect::SOLID } else { Expect::FACES }),
+            Ok(mut result) => {
+                for ((faces, source), role) in [
+                    (&result.start_faces, sources[0]),
+                    (&result.end_faces, sources[1]),
+                ]
+                .into_iter()
+                .zip([GenerationRole::FirstCap, GenerationRole::LastCap])
+                {
+                    let Some((body, source_face)) = source else {
+                        continue;
+                    };
+                    let source = body.lock();
+                    if !source.attribute_store().has_operation_history() {
+                        continue;
+                    }
+                    for &face in faces {
+                        result.brep.record_new_operation_history(
+                            &source,
+                            EntityRef::Face(source_face),
+                            EntityRef::Face(face),
+                            ConstructionHistory::Generated(role),
+                        )?;
+                    }
+                }
+                finish(
+                    k,
+                    result.brep,
+                    if cap { Expect::SOLID } else { Expect::FACES },
+                )
+            }
             Err(e) => Ok(Err(status(e))),
         }
     })

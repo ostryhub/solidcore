@@ -487,6 +487,18 @@ impl PrimitiveCreation {
         axis_base: Point3,
         axis: Vec3,
     ) -> Result<()> {
+        self.create_rotational_sweep_with_history(a, brep, curves, axis_base, axis, None)
+    }
+
+    pub(crate) fn create_rotational_sweep_with_history(
+        &mut self,
+        a: &mut impl PrimitiveAccess,
+        brep: BrepId,
+        curves: &mut [Option<Curve>],
+        axis_base: Point3,
+        axis: Vec3,
+        history: Option<&LinearSweepHistory<'_>>,
+    ) -> Result<()> {
         self.init_entity_maps();
         let _ = target(self, brep)?;
         a.set_editing(brep, true)?;
@@ -501,13 +513,21 @@ impl PrimitiveCreation {
             }))?
             .is_some()
             {
+                if let Some(history) = history {
+                    a.with_primitive_brep(brep, |_, result| {
+                        for face in result.face_list().to_vec() {
+                            history.record_side(result, face, 0)?;
+                        }
+                        Ok(())
+                    })?;
+                }
                 if let Some(slot) = curves.first_mut() {
                     *slot = None;
                 }
                 return Ok(());
             }
         }
-        for slot in curves.iter_mut() {
+        for (curve_index, slot) in curves.iter_mut().enumerate() {
             let curve = slot
                 .as_ref()
                 .ok_or_else(|| SolidError::primitive_missing(OP, "a profile curve"))?;
@@ -609,6 +629,11 @@ impl PrimitiveCreation {
                         *slot = None;
                     }
                 }
+            }
+            if let (Some(history), Some(face)) = (history, face) {
+                a.with_primitive_brep(brep, |_, result| {
+                    history.record_side(result, face, curve_index)
+                })?;
             }
         }
         // fork c8f6a31 (WR-662): SER(pBrep->StitchAndOrient()).

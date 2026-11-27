@@ -390,7 +390,23 @@ fn both_sides(
 /// [`Error::NotSolid`] for a body that is no manifold solid; the kernel's errors (a tool it
 /// refuses is its status).
 pub fn split_body(body: &Body, tool: &Tool) -> Result<Option<(Body, Body)>> {
-    let r = run_on("split_body", &[("brep", body)], |k| {
+    split_body_with_limit(body, tool, None)
+}
+
+/// Splits by a grown surface derived from a selected face and records the new cut cap.
+pub fn split_body_with_limit(
+    body: &Body,
+    tool: &Tool,
+    limit: Option<(&Body, FaceId)>,
+) -> Result<Option<(Body, Body)>> {
+    use solidcore::geom::object::{ConstructionHistory, GenerationRole};
+    let mut operands = vec![("brep", body)];
+    if let Some((source, _)) = limit {
+        if !std::ptr::eq(source, body) {
+            operands.push(("limit", source));
+        }
+    }
+    let r = run_on("split_body", &operands, |k| {
         let tolerance = body.lock().tolerance();
         let t = match made_all(k, std::slice::from_ref(tool))? {
             Ok(mut t) => match t.pop() {
@@ -399,14 +415,26 @@ pub fn split_body(body: &Body, tool: &Tool) -> Result<Option<(Body, Body)>> {
             },
             Err(e) => return Ok(Err(e)),
         };
-        both_sides(k, body, false, |k, flip| {
+        both_sides(k, body, limit.is_some(), |k, flip| {
             let mut surface = t.surface.copy(k)?;
             if flip {
                 if let Err(e) = surface.swap_uv(k) {
                     return Ok(Err(status(e)));
                 }
             }
-            Ok(Ok(sheet_on(k, surface, tolerance)?.0))
+            let (mut sheet, target) = sheet_on(k, surface, tolerance)?;
+            if let Some((source, face)) = limit {
+                let source = source.lock();
+                if source.attribute_store().has_operation_history() {
+                    sheet.record_new_operation_history(
+                        &source,
+                        EntityRef::Face(face),
+                        EntityRef::Face(target),
+                        ConstructionHistory::Generated(GenerationRole::LastCap),
+                    )?;
+                }
+            }
+            Ok(Ok(sheet))
         })
     })??;
     Ok(r.map(|(b, f)| (Body::new(b), Body::new(f))))

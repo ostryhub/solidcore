@@ -151,6 +151,18 @@ pub struct LinearSweepHistory<'a> {
 }
 
 impl LinearSweepHistory<'_> {
+    pub(crate) fn record_side(&self, result: &mut Brep, face: FaceId, curve: usize) -> Result<()> {
+        if let Some(&edge) = self.edges.get(curve) {
+            self.record(
+                result,
+                face,
+                crate::EntityRef::Edge(edge),
+                GenerationRole::Side,
+            )?;
+        }
+        Ok(())
+    }
+
     fn record(
         &self,
         result: &mut Brep,
@@ -176,14 +188,7 @@ fn record_linear_side(
 ) -> Result<()> {
     let made = ignored_or_pass_on(made, pass_on)?;
     if let (Some(face), Some(history)) = (made, history) {
-        if let Some(&edge) = history.edges.get(curve) {
-            history.record(
-                result,
-                face,
-                crate::EntityRef::Edge(edge),
-                GenerationRole::Side,
-            )?;
-        }
+        history.record_side(result, face, curve)?;
     }
     Ok(())
 }

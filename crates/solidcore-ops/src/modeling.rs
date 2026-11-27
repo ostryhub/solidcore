@@ -269,6 +269,93 @@ impl Body {
         })?
     }
 
+    /// Revolves a copied trimmed profile in place through the native topology sweep.
+    /// The selected face and its boundary edges remain the construction sources.
+    pub fn revolved_face(
+        &self,
+        source_face: solidcore::FaceId,
+        origin: [f64; 3],
+        axis: [f64; 3],
+        angle_degrees: f64,
+        cap: bool,
+    ) -> Result<Self> {
+        use crate::body::{finish, Expect};
+        use solidcore::geom::object::{ConstructionHistory, GenerationRole};
+        use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+        use solidcore::sweep::api_brep::{
+            create_full_rotational_sweep_with_history, non_manifold_rotational_sweep,
+            LinearSweepHistory, SweepSelection,
+        };
+        use solidcore::topology::face::p2 as profile_face;
+
+        if !angle_degrees.is_finite() || !(0.0 < angle_degrees && angle_degrees <= 360.0) {
+            return Err(Error::Argument);
+        }
+        let is_full_turn = angle_degrees >= 359.99999;
+        if !cap && !is_full_turn {
+            return Err(Error::Argument);
+        }
+        let swept = with_cached_body("revolve_face", self, |kernel, source| {
+            seed_command(kernel);
+            if is_full_turn {
+                let records_history = source.attribute_store().has_operation_history();
+                let mut edge_owners = Vec::new();
+                let curves = profile_face::create_curves_from_face_with_owners(
+                    kernel,
+                    source,
+                    source_face,
+                    OrientType::Same,
+                    true,
+                    false,
+                    records_history.then_some(&mut edge_owners),
+                )?
+                .curves_3d
+                .ok_or_else(|| solidcore::SolidError::null_pointer("revolve_face"))?;
+                let history = records_history.then_some(LinearSweepHistory {
+                    source,
+                    face: source_face,
+                    edges: edge_owners,
+                });
+                let curves: Vec<_> = curves.iter().map(Some).collect();
+                let result = create_full_rotational_sweep_with_history(
+                    kernel,
+                    &curves,
+                    vec(origin),
+                    vec(axis).unitize()?,
+                    history,
+                )?;
+                return finish(
+                    kernel,
+                    result,
+                    if cap { Expect::SOLID } else { Expect::FACES },
+                );
+            }
+            let (mut sheet, face) = copy_profile_face(kernel, source, source_face)?;
+            if sheet.attribute_store().has_operation_history() {
+                sheet.mark_operation_history(
+                    solidcore::EntityRef::Face(face),
+                    ConstructionHistory::Generated(GenerationRole::FirstCap),
+                )?;
+            }
+            non_manifold_rotational_sweep(
+                kernel,
+                &mut sheet,
+                None,
+                vec(origin),
+                vec(axis).unitize()?,
+                angle_degrees,
+                true,
+                false,
+                SweepSelection {
+                    faces: Some(&[Some(face)]),
+                    ..SweepSelection::default()
+                },
+            )?;
+            finish(kernel, sheet, Expect::SOLID)
+        })??;
+        Ok(Self::new(swept))
+    }
+
     /// Reads the volume with the kernel's default integration attributes.
     /// Successful empty bodies have zero volume; unsure material regions are refused.
     pub fn volume_without_attributes(&self, relative_accuracy: f64) -> Result<f64> {

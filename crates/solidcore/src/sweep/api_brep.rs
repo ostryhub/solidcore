@@ -264,6 +264,28 @@ pub fn create_rotational_sweep(
     })
 }
 
+/// Revolves the existing trimmed profile a full turn and carries native source-edge face roles.
+pub fn create_full_rotational_sweep_with_history(
+    k: &mut Kernel,
+    curves: &[Option<&Curve>],
+    origin: Point3,
+    axis: Vec3,
+    history: Option<LinearSweepHistory<'_>>,
+) -> Result<Brep> {
+    let copies = copy_curves_for_consuming_sweep(k, curves)?;
+    let mut copies: Vec<_> = copies.into_iter().map(Some).collect();
+    build(k, |primitive, model| {
+        primitive.create_rotational_sweep_with_history(
+            model,
+            PrimitiveModel::MAIN,
+            &mut copies,
+            origin,
+            axis,
+            history.as_ref(),
+        )
+    })
+}
+
 /// The solid extruded from `curves_to_sweep` to `height` with a draft (taper)
 /// angle of `angle_deg` degrees (`SmApiCreateDraftSweep`). `corner_type` selects
 /// fillet corners (`true`) or linear extensions (`false`) between the offset curves;
