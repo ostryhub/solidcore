@@ -497,3 +497,76 @@ pub fn split_body_by_sheet(
 
 #[cfg(test)]
 mod tests;
+
+/// A sheet on the exact outward offset of the selected planar boundary loops.
+pub fn grow_planar_limit(body: &Body, face: FaceId, distance: f64) -> Result<Body> {
+    use solidcore::geom::object::{ConstructionHistory, GenerationRole};
+    use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+    use solidcore::primitive::primitive_creation::p1::offset_profile;
+    use solidcore::topology::face::p2::create_curves_from_face;
+    if !distance.is_finite() || distance <= 0.0 {
+        return Err(Error::Argument);
+    }
+    let grown = crate::session::with_cached_body("grow_planar_limit", body, |kernel, source| {
+        crate::session::seed_command(kernel);
+        let profile = create_curves_from_face(kernel, source, face, OrientType::Same, true, false)?;
+        let curves = profile
+            .curves_3d
+            .ok_or_else(|| SolidError::null_pointer("grow_planar_limit"))?;
+        let mut sheet = offset_profile(
+            kernel,
+            &curves,
+            source.tolerance(),
+            distance,
+            2,
+            true,
+            false,
+        )?;
+        let targets = sheet.face_list().to_vec();
+        if targets.is_empty() || !is_sheet(kernel, &sheet)? {
+            return Ok(Err(Error::NotSolid));
+        }
+        if source.attribute_store().has_operation_history() {
+            for target in targets {
+                sheet.record_new_operation_history(
+                    source,
+                    EntityRef::Face(face),
+                    EntityRef::Face(target),
+                    ConstructionHistory::Generated(GenerationRole::TerminatingLimit),
+                )?;
+            }
+        }
+        sheet.refresh_cached_topology();
+        Ok(Ok(sheet))
+    })??;
+    Ok(Body::new(grown))
+}
+
+/// Stitches selected finite trimming sheets while retaining each source's own native attributes.
+pub fn stitch_limit_sheets(parts: &[&Body]) -> Result<Body> {
+    use solidcore::topology::brep::p2::copy_source_ref;
+    use solidcore::topology::brep::p3::merge_brep;
+    let [first, rest @ ..] = parts else {
+        return Err(Error::Argument);
+    };
+    let operands: Vec<_> = parts.iter().map(|part| ("limit", *part)).collect();
+    let (merged, tolerance) = run_on("stitch_limit_sheets", &operands, |kernel| {
+        crate::session::seed_command(kernel);
+        let mut merged = brep_copy(kernel, &first.lock())?;
+        let mut tolerance = merged.tolerance();
+        for part in rest {
+            let source = part.lock();
+            tolerance = tolerance.max(source.tolerance());
+            with_kernel_callbacks(kernel, &mut merged, |k, b, env| {
+                merge_brep(k, env, b, &source, &copy_source_ref, None, None, false)
+            })?;
+        }
+        merged.refresh_cached_topology();
+        Ok(Ok((Body::new(merged), tolerance)))
+    })??;
+    let (sheet, closed) = crate::stitch::stitch(merged, tolerance.max(1e-8))?;
+    if closed {
+        return Err(Error::NotSolid);
+    }
+    Ok(sheet)
+}
