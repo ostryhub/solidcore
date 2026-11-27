@@ -59,8 +59,8 @@ fn a_connected_line_wire_conic_and_standalone_vertex_keep_exact_occurrences() {
             void: false,
         }],
         shells: vec![
-            Shell::Wire { edges: vec![0, 1] },
-            Shell::Wire { edges: vec![2] },
+            Shell::Wire { edges: vec![2, 1] },
+            Shell::Wire { edges: vec![0] },
             Shell::Vertex { vertex: 4 },
         ],
         faces: Vec::new(),
@@ -73,8 +73,11 @@ fn a_connected_line_wire_conic_and_standalone_vertex_keep_exact_occurrences() {
             })
             .collect(),
     };
+    record.edges.swap(0, 2);
 
-    let (body, _) = Body::from_wire_record_seeded(&mut record).unwrap();
+    let (body, _, origins) = Body::from_wire_record_seeded_with_origins(&mut record).unwrap();
+    assert_eq!(origins.edges, [2, 1, 0]);
+    assert_eq!(origins.vertices, [0, 1, 2, 3, 4]);
     assert!(!body.is_empty().unwrap());
     assert_eq!(body.counts().unwrap(), [0, 3, 5]);
     let (inspected, order) = body.inspection_record().unwrap().unwrap();

@@ -37,7 +37,9 @@ pub struct Body(Mutex<Brep>);
 
 /// Source slots in the incoming wire record for the canonical conversion order.
 pub struct WireRecordOrigins {
+    /// The incoming index for each canonical edge.
     pub edges: Vec<u32>,
+    /// The incoming index for each canonical vertex.
     pub vertices: Vec<u32>,
 }
 
