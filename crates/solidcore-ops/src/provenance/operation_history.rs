@@ -387,6 +387,49 @@ impl Body {
         self.replace_provenance(order, updates)
     }
 
+    /// Seeds copies from a canonical record part with the source record's ordinals.
+    ///
+    /// # Errors
+    /// The order must describe this body and have one entry per source index.
+    pub fn seed_extraction_history(
+        &self,
+        order: &Order,
+        source: u64,
+        part: &solidcore_record::brep::part::Part,
+    ) -> Result<()> {
+        if order.faces.len() != part.faces.len()
+            || order.edges.len() != part.edges.len()
+            || order.vertices.len() != part.vertices.len()
+        {
+            return Err(crate::Error::Argument);
+        }
+        let updates = [
+            (Entity::Face, HistoryAddress::classify(&order.faces), &part.faces),
+            (Entity::Edge, HistoryAddress::classify(&order.edges), &part.edges),
+            (Entity::Vertex, HistoryAddress::classify(&order.vertices), &part.vertices),
+        ]
+        .into_iter()
+        .flat_map(|(kind, addresses, original)| {
+            addresses
+                .into_iter()
+                .zip(original)
+                .enumerate()
+                .filter_map(move |(index, (address, &original))| {
+                    let tag = match address {
+                        HistoryAddress::Unique => HistoryTag::seed(source, kind, original as usize),
+                        HistoryAddress::AliasFirst => HistoryTag {
+                            ambiguous: true,
+                            ..HistoryTag::default()
+                        },
+                        HistoryAddress::Alias => return None,
+                    };
+                    Some((kind, index, Some(tag)))
+                })
+        })
+        .collect();
+        self.replace_provenance(order, updates)
+    }
+
     /// Reads typed positive facts for the given direct operands. Foreign or ambiguous
     /// identities cannot become exact operand-slot addresses.
     ///
