@@ -20,7 +20,9 @@ use crate::blend::definition_check::{BlendFaceKind, CornerKind, MadeBlendFace};
 use crate::blend::fillet_geom::p1::{FilletGeom, FilletSurfaceStorage};
 use crate::blend::fillet_solver::p1::FilletSurfaceGeneratorType;
 use crate::error::{EntityRef, Result};
+use crate::geom::a_object::notify_constructed;
 use crate::geom::attribute::{ids, Attribute, AttributeValue, Behavior, TagData};
+use crate::geom::object::{ConstructionHistory, GenerationRole};
 use crate::kernel::Kernel;
 use crate::topology::brep::p1;
 use crate::topology::FaceId;
@@ -82,6 +84,66 @@ impl FilletSession<'_> {
             add(face, self.solver_face_kind(geom)?);
         }
         Ok(out)
+    }
+
+    /// Attach the live source identities before the merge copies or splits the new faces.
+    pub(super) fn record_blend_history(&mut self) -> Result<()> {
+        if !self.objects.attributes.has_operation_history() {
+            return Ok(());
+        }
+        let Some(body) = self.objects.intermediate.as_ref() else {
+            return Ok(());
+        };
+        let owner = self
+            .objects
+            .intermediate_identity(EntityRef::Brep(crate::topology::BrepId::from_index(0)))?;
+        let mut contributions = Vec::new();
+        for corner in &self.objects.corners {
+            let Some(vertex) = corner.vertex else {
+                continue;
+            };
+            let source = self.target_identity(EntityRef::Vertex(vertex));
+            for &face in &corner.surface_faces {
+                if body.face(face).is_ok() {
+                    let target = self.objects.intermediate_identity(EntityRef::Face(face))?;
+                    contributions.push((source, target, GenerationRole::Corner));
+                }
+            }
+        }
+        for geom in self.objects.pseudo.geoms() {
+            let Some(FilletSurfaceStorage::ManagedFace {
+                body: recorded,
+                face,
+            }) = geom.fillet_surface
+            else {
+                continue;
+            };
+            let belongs_to_intermediate = recorded.key == owner.key;
+            let is_live_face = body.face(face).is_ok();
+            if !belongs_to_intermediate || !is_live_face {
+                continue;
+            }
+            let Some(solver) = geom.solver else { continue };
+            let Some(edgeuse) = self.objects.solver(solver)?.base().edgeuse(0)? else {
+                continue;
+            };
+            let Some(edge) = crate::topology::edgeuse::p1::edge(self.objects.target, edgeuse)?
+            else {
+                continue;
+            };
+            let source = self.target_identity(EntityRef::Edge(edge));
+            let target = self.objects.intermediate_identity(EntityRef::Face(face))?;
+            contributions.push((source, target, GenerationRole::Blend));
+        }
+        for (source, target, role) in contributions {
+            notify_constructed(
+                &mut self.objects.attributes,
+                source,
+                target,
+                ConstructionHistory::Generated(role),
+            )?;
+        }
+        Ok(())
     }
 
     /// Before the merge, with the log on: mark each made face of the intermediate body

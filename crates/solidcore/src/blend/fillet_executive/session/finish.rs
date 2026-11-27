@@ -795,6 +795,7 @@ impl FilletSession<'_> {
             session.mark_corner_patches()?;
             // (not upstream) with `Kernel::blend_face_log` on: mark every face made, with
             // what made it, read back from the target after filleting
+            session.record_blend_history()?;
             session.mark_blend_faces(k)?;
             let editing = session.objects.target.editing_enabled();
             session.objects.target.set_editing_enabled(true);
