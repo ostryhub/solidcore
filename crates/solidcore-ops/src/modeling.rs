@@ -284,12 +284,21 @@ impl Body {
 
     /// Reads the native tight box or no bounds for an empty body.
     pub fn tight_bounds(&self) -> Result<Option<Bounds>> {
-        read_body("tight_bounds", self, |kernel, body| {
+        let bounds = read_body("tight_bounds", self, |kernel, body| {
             if is_empty(body) {
                 return Ok(None);
             }
             brep_bounding_box(kernel, body, true).map(|bounds| Some(corners(&bounds)))
-        })
+        })?;
+        if bounds.is_some() {
+            return Ok(bounds);
+        }
+        let Some(order) = self.inspection_order()? else {
+            return Ok(None);
+        };
+        let edges = (0..order.edges.len()).collect::<Vec<_>>();
+        let vertices = (0..order.vertices.len()).collect::<Vec<_>>();
+        self.bounds_for_order(&order, &[], &edges, &vertices)
     }
 
     /// Reads the native bounds of selected faces, edges and vertices in this body's order.
