@@ -194,12 +194,33 @@ fn record_linear_side(
 }
 
 fn record_linear_caps(
+    k: &mut Kernel,
     result: &mut Brep,
-    made: Result<Vec<FaceId>>,
+    region: Option<RegionId>,
+    curves: &[Curve],
     pass_on: bool,
     history: Option<&LinearSweepHistory<'_>>,
     role: GenerationRole,
 ) -> Result<()> {
+    let tolerance = result.tolerance();
+    let made = if let Some(history) = history {
+        with_face_env(k, result, |k, body, fenv| {
+            crate::topology::brep::p8::create_planar_faces_with_source_edges(
+                k, body, region, curves, tolerance, fenv,
+                Some(&mut |body, curve, target| {
+                    let Some(&source) = history.edges.get(curve) else { return Ok(()); };
+                    body.record_new_operation_history(
+                        history.source,
+                        crate::EntityRef::Edge(source),
+                        crate::EntityRef::Edge(target),
+                        ConstructionHistory::Generated(role),
+                    )
+                }),
+            )
+        })
+    } else {
+        planar_faces(k, result, region, curves, tolerance)
+    };
     let made = ignored_or_pass_on(made, pass_on)?;
     if let (Some(faces), Some(history)) = (made, history) {
         for face in faces {
@@ -1336,8 +1357,7 @@ impl PrimitiveCreation {
                 record_linear_side(brep, made, p, history.as_ref(), index)?;
             }
             if cap_ends {
-                let first = planar_faces(k, brep, self.region(), &curves, brep.tolerance());
-                record_linear_caps(brep, first, p, history.as_ref(), GenerationRole::FirstCap)?;
+                record_linear_caps(k, brep, self.region(), &curves, p, history.as_ref(), GenerationRole::FirstCap)?;
                 let mut translation = Axis2Placement::IDENTITY;
                 translation.translate(sweep_dir * distance);
                 let mut end_curves = Vec::new();
@@ -1346,8 +1366,7 @@ impl PrimitiveCreation {
                     ignore_or_pass_on(copy.transform(k, &translation, None), p)?;
                     end_curves.push(copy);
                 }
-                let last = planar_faces(k, brep, self.region(), &end_curves, brep.tolerance());
-                record_linear_caps(brep, last, p, history.as_ref(), GenerationRole::LastCap)?;
+                record_linear_caps(k, brep, self.region(), &end_curves, p, history.as_ref(), GenerationRole::LastCap)?;
             }
             ignore_or_pass_on(stitch(k, brep), p)?;
             brep.set_editing_enabled(false);
