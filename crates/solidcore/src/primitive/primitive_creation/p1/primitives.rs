@@ -148,7 +148,7 @@ pub struct LinearSweepHistory<'a> {
     /// Source of both caps.
     pub face: FaceId,
     /// Source boundary edge for each currently active profile curve.
-    pub edges: Vec<crate::topology::EdgeId>,
+    pub edges: Vec<EdgeId>,
 }
 
 impl LinearSweepHistory<'_> {
@@ -382,7 +382,7 @@ fn create_face_with_notifications(
 }
 
 /// `SmFace::GetEdges(rEdges)` with its defaults (`topology::face::p4::edges`).
-fn face_edges(_k: &Kernel, b: &Brep, face: FaceId) -> Result<Vec<crate::topology::EdgeId>> {
+fn face_edges(_k: &Kernel, b: &Brep, face: FaceId) -> Result<Vec<EdgeId>> {
     crate::topology::face::p4::edges(b, face, None, false, None)
 }
 pub(super) fn detailed_face(
