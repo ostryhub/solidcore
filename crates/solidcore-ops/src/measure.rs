@@ -341,6 +341,37 @@ impl Body {
         })
     }
 
+    /// The native parameter of a point a signed arc length from an edge endpoint. The
+    /// caller chooses the endpoint from its ordered traversal.
+    pub fn edge_parameter_at_length(
+        &self,
+        order: &Order,
+        edge: usize,
+        distance: f64,
+        forward: bool,
+    ) -> Result<f64> {
+        let id = order::edge(order, edge)?;
+        with_body("edge_parameter_at_length", self, |k, b| {
+            let interval = edge::interval(b, id)?;
+            let Some(curve) = edge::evaluation_curve(b, id)? else {
+                return Ok(Err(Error::Argument));
+            };
+            let (start, length) = if forward {
+                (interval.min(), distance)
+            } else {
+                (interval.max(), -distance)
+            };
+            if distance == 0.0 {
+                return Ok(Ok(start));
+            }
+            let sample = curve.find_parameter_at_arc_length(k, start, length)?;
+            if !sample.converged || !sample.end_param.is_finite() {
+                return Ok(Err(Error::Argument));
+            }
+            Ok(Ok(sample.end_param.clamp(interval.min(), interval.max())))
+        })?
+    }
+
     /// The point of record edge `edge` nearest `p` (`SmApiEdgeClosestPoint`), or `None` where the
     /// kernel's solve answers with a status (no point found).
     ///
