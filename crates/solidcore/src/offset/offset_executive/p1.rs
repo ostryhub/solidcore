@@ -248,6 +248,12 @@ pub struct OffsetExecutive {
 }
 
 impl OffsetExecutive {
+
+    /// Rebuilt faces continue their original surfaces' occurrences through a local edit.
+    pub(crate) fn record_modified_faces(&mut self) {
+        self.offset_face_history = Some(ConstructionHistory::Modified);
+    }
+
     /// Constructs a geometry-parameter snapshot with the creator's default angular
     /// tolerance, `2.0 * PI / 180.0` radians. Other executive settings use upstream defaults.
     pub fn new(

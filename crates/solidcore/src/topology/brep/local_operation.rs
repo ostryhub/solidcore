@@ -291,6 +291,10 @@ fn local_operation_on(
         notifications.original_key_of,
     )?;
 
+    if notifications.attributes.has_operation_history() {
+        executive.record_modified_faces();
+    }
+
     // Build a new Brep by merging in all the faces with their new surfaces; (not upstream,
     // whose status is then `SM_ERR`) the offset's error is the operation's, with its own
     // status and reason, as the reach's and the final gate's refusals are

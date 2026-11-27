@@ -343,7 +343,7 @@ pub fn offset_brep(
         notifications.attributes,
     )?;
     if notifications.attributes.has_operation_history() {
-        executive.offset_face_history = Some(ConstructionHistory::Modified);
+        executive.record_modified_faces();
     }
     let original_key = original.key();
     // (not upstream) an offset of a manifold solid is a manifold solid or a refusal (the
