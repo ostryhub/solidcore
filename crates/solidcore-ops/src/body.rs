@@ -6,6 +6,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
+use solidcore::curve::from_parameters::{from_parameters, record_of};
 use solidcore::kernel::Kernel;
 
 use solidcore::geom::attribute::{AttributeStore, ObjectKey};
@@ -18,12 +19,12 @@ use solidcore::topology::brep::p3::{brep_copy, brep_copy_mapped};
 use solidcore::topology::brep::{is_outward_solid, is_outward_touching_solids};
 use solidcore::topology::face::p2 as face_p2;
 use solidcore::topology::FaceId;
-use solidcore::{Brep, EntityRef, Vec3};
+use solidcore::{Brep, EntityRef, SolidError, Vec3};
 
 use solidcore_convert::brep::{
     to_kernel, to_order_with_material_region_count, to_record, Order, Unsupported,
 };
-use solidcore_record::brep::Brep as Record;
+use solidcore_record::brep::{Brep as Record, Curve};
 
 use crate::error::status;
 use crate::session::{measure_body, read_body, run, seed_command, with_body, with_cached_body};
@@ -69,12 +70,12 @@ impl Body {
         self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the body has no faces, including a successful empty Boolean result.
+    /// Whether the body has no faces, edges or vertices, including an empty Boolean result.
     pub fn is_empty(&self) -> Result<bool> {
         let body = self.0.lock().map_err(|_| {
             Error::Internal("is_empty: the body was left unfinished by an earlier panic".to_owned())
         })?;
-        Ok(body.faces().is_empty())
+        Ok(empty_inventory(&body))
     }
 
     /// A deep copy (`SmApiBrepCopy`): the same topology in the same order, with the attributes
@@ -185,6 +186,10 @@ impl Body {
     }
 }
 
+fn empty_inventory(body: &Brep) -> bool {
+    body.face_list().is_empty() && body.edge_list().is_empty() && body.vertex_list().is_empty()
+}
+
 /// The conditioning a body's motion must be proved above, its smallest scale against its
 /// largest (a choice of ops: SolidCraft's station maps take the same): a map flattening a body
 /// more than this is refused as singular.
@@ -217,6 +222,32 @@ impl Body {
     /// Creates a body from a record with a fresh command seed.
     pub fn from_record_seeded(record: &Record, trusted: bool) -> Result<(Body, Order)> {
         Self::convert_record(record, trusted, true)
+    }
+
+    /// Builds a wire/point record from authored analytic forms. The kernel constructs
+    /// the exact rational representation of trimmed conics before portable B-rep admission.
+    pub fn from_wire_record_seeded(record: &mut Record) -> Result<(Body, Order)> {
+        run("wire conic forms", |kernel| {
+            for edge in &mut record.edges {
+                if edge.nurbs.is_some()
+                    || !matches!(edge.curve, Curve::Circle { .. } | Curve::Ellipse { .. })
+                {
+                    continue;
+                }
+                let source = solidcore_convert::curve(&edge.curve)
+                    .map_err(|cause| SolidError::invalid_input("wire conic forms", cause.0))?;
+                let made = from_parameters(kernel, &source, edge.interval)?;
+                let shape = record_of(kernel, &made.curve, &made.interval)?;
+                edge.nurbs = shape
+                    .nurbs
+                    .map(solidcore_convert::record_curve)
+                    .transpose()
+                    .map_err(|cause| SolidError::invalid_input("wire conic forms", cause.0))?;
+                edge.interval = shape.interval;
+            }
+            Ok(())
+        })?;
+        Self::from_record_seeded(record, true)
     }
 
     fn convert_record(record: &Record, trusted: bool, seeded: bool) -> Result<(Body, Order)> {
@@ -276,7 +307,7 @@ impl Body {
     pub fn inspection_record(&self) -> Result<Option<(Record, Order)>> {
         with_cached_body("inspection_record", self, |kernel, body| {
             seed_command(kernel);
-            if body.faces().is_empty() {
+            if empty_inventory(body) {
                 return Ok(Ok(None));
             }
             match to_record(kernel, body) {
@@ -302,7 +333,7 @@ impl Body {
     /// The topology traversal and session refusals of [`Self::inspection_order`].
     pub fn inspection_order_with_material_region_count(&self) -> Result<Option<(Order, usize)>> {
         read_body("inspection_order", self, |_, body| {
-            if body.faces().is_empty() {
+            if empty_inventory(body) {
                 return Ok(Ok(None));
             }
             match to_order_with_material_region_count(body) {

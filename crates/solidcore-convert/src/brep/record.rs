@@ -28,7 +28,7 @@
 //! - **Tolerances:** each edge's and vertex's own (the largest of its own, the body's and its
 //!   faces'), the body's the least of them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use solidcore::curve::from_parameters::{intersection_tolerance, record_of, record_trim};
 use solidcore::geom::attribute::{AttributeStore, ObjectKey};
@@ -42,7 +42,7 @@ use solidcore::topology::loopuse::notify_ref;
 use solidcore::topology::topology::NotifyRecords;
 use solidcore::topology::EdgeuseId;
 use solidcore::topology::{edge, vertex};
-use solidcore::{Brep, EdgeId, FaceId};
+use solidcore::{Brep, EdgeId, FaceId, VertexId};
 use solidcore_record::brep as r;
 
 use super::{Order, Unsupported, R};
@@ -107,7 +107,7 @@ struct RecordGeometry {
 ///
 /// # Errors
 ///
-/// [`Unsupported::NotYet`] for wire and point shells, wire edges, and touching the record
+/// [`Unsupported::NotYet`] for mixed face and wire/point bodies, and touching the record
 /// cannot split; [`Unsupported::Kernel`] for a curve or surface with no exact record, or a
 /// step the kernel refuses; [`Unsupported::Invalid`] for kernel data that does not hold
 /// together or a record that does not validate.
@@ -169,6 +169,9 @@ fn project(b: &Brep, geometry_kernel: Option<&Kernel>) -> R<(Option<r::Brep>, Or
         return Err(Unsupported::Invalid(
             "the kernel's data lists differ from its body's",
         ));
+    }
+    if face_ids.is_empty() && (!edge_ids.is_empty() || !vertex_ids.is_empty()) {
+        return project_wires(b, &bd, geometry_kernel, &edge_ids, &vertex_ids);
     }
     if bd.edgeuses.iter().any(|u| u.eu_type != 0) {
         return Err(Unsupported::NotYet("wire edges"));
@@ -494,7 +497,7 @@ struct Tolerances {
 /// zone tolerance, the body's and its faces'. The body's is the least of them and of the
 /// body's own (or, where that is not below every entity's, the largest entity's): only what
 /// needs more carries more, so each crossing between record and kernel keeps each entity's.
-fn tolerances(b: &Brep, edge_ids: &[EdgeId], vertex_ids: &[solidcore::VertexId]) -> R<Tolerances> {
+fn tolerances(b: &Brep, edge_ids: &[EdgeId], vertex_ids: &[VertexId]) -> R<Tolerances> {
     let brep_tol = b.tolerance();
     let largest_of = |own: f64, faces: &[FaceId]| -> R<f64> {
         let mut t = own.max(brep_tol);
@@ -578,6 +581,155 @@ fn find(root: &[usize], mut r: usize) -> usize {
         r = up;
     }
     r
+}
+
+fn project_wires(
+    b: &Brep,
+    data: &BrepData,
+    geometry_kernel: Option<&Kernel>,
+    edge_ids: &[EdgeId],
+    vertex_ids: &[VertexId],
+) -> R<(Option<r::Brep>, Order, usize)> {
+    if data.regions.len() != 1 || data.regions[0].num_shells != int_u64(data.shells.len())? {
+        return Err(Unsupported::Invalid(
+            "expected wire and point shells in one unbounded region",
+        ));
+    }
+    let mut wire_edges = vec![Vec::new(); data.shells.len()];
+    for use_record in &data.edgeuses {
+        if use_record.eu_type != 2 {
+            return Err(Unsupported::Invalid(
+                "a lower-dimensional edge has a face use",
+            ));
+        }
+        let shell = data_index(use_record.shell)?;
+        let edge = data_index(use_record.edge)?;
+        at(edge_ids, edge)?;
+        wire_edges
+            .get_mut(shell)
+            .ok_or(Unsupported::Invalid("wire shell"))?
+            .push(index(edge)?);
+    }
+    let shells = data
+        .shells
+        .iter()
+        .zip(wire_edges)
+        .map(|(source, mut edges)| match source.shell_type {
+            1 if !edges.is_empty() => {
+                edges.sort_unstable();
+                Ok(r::Shell::Wire { edges })
+            }
+            2 if edges.is_empty() => {
+                let vertex = data_index(source.vertex)?;
+                at(vertex_ids, vertex)?;
+                Ok(r::Shell::Vertex {
+                    vertex: index(vertex)?,
+                })
+            }
+            _ => Err(Unsupported::Invalid("invalid wire or point shell")),
+        })
+        .collect::<R<Vec<_>>>()?;
+    let edge_sources = shells
+        .iter()
+        .filter_map(|shell| match shell {
+            r::Shell::Wire { edges } => Some(edges.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    let mut vertex_sources = Vec::new();
+    for &edge in &edge_sources {
+        let data = at(&data.edges, edge as usize)?;
+        for vertex in [data.start_vertex, data.end_vertex] {
+            let slot = data_index(vertex)?;
+            at(vertex_ids, slot)?;
+            let slot = index(slot)?;
+            if seen.insert(slot) {
+                vertex_sources.push(slot);
+            }
+        }
+    }
+    for shell in &shells {
+        if let r::Shell::Vertex { vertex } = shell {
+            if seen.insert(*vertex) {
+                vertex_sources.push(*vertex);
+            }
+        }
+    }
+    if edge_sources.len() != edge_ids.len() || vertex_sources.len() != vertex_ids.len() {
+        return Err(Unsupported::Invalid(
+            "wire and point shells did not account for every edge and vertex",
+        ));
+    }
+    let order = Order {
+        faces: Vec::new(),
+        edges: edge_sources
+            .iter()
+            .map(|&source| edge_ids[source as usize])
+            .collect(),
+        vertices: vertex_sources
+            .iter()
+            .map(|&source| vertex_ids[source as usize])
+            .collect(),
+    };
+    let Some(kernel) = geometry_kernel else {
+        return Ok((None, order, 0));
+    };
+    let tolerance = tolerances(b, edge_ids, vertex_ids)?;
+    let edges = data
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            let curve = edge::curve(b, edge_ids[index])?
+                .ok_or(Unsupported::Invalid("an edge without a curve"))?;
+            let geometry = record_of(kernel, curve, &source.interval)?;
+            Ok(r::Edge {
+                curve: crate::record_curve(geometry.curve)?,
+                nurbs: geometry.nurbs.map(crate::record_curve).transpose()?,
+                interval: geometry.interval,
+                tolerance: tolerance.edges[index],
+                vertices: [
+                    u32::try_from(source.start_vertex)
+                        .map_err(|_| Unsupported::Invalid("vertex index"))?,
+                    u32::try_from(source.end_vertex)
+                        .map_err(|_| Unsupported::Invalid("vertex index"))?,
+                ],
+                uses: Vec::new(),
+            })
+        })
+        .collect::<R<Vec<_>>>()?;
+    let vertices = data
+        .vertices
+        .iter()
+        .zip(tolerance.vertices)
+        .map(|(vertex, tolerance)| r::Vertex {
+            point: [vertex.point.x, vertex.point.y, vertex.point.z],
+            tolerance,
+        })
+        .collect();
+    let shell_count = index(shells.len())?;
+    let record = r::Brep {
+        version: r::VERSION,
+        tolerance: tolerance.body,
+        regions: vec![r::Region {
+            shells: (0..shell_count).collect(),
+            void: false,
+        }],
+        shells,
+        faces: Vec::new(),
+        edges,
+        vertices,
+    };
+    let part = record.canonical()?;
+    part.brep.validate_built()?;
+    Ok((Some(part.brep), order, 0))
+}
+
+fn int_u64(value: usize) -> R<u64> {
+    u64::try_from(value).map_err(|_| Unsupported::Invalid("count"))
 }
 
 /// The record's regions, each listing its record shells (`groups` by index), outer first.
