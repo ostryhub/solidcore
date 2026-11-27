@@ -177,6 +177,40 @@ fn a_disjoint_union_keeps_face_and_vertex_payloads_in_their_operand_namespaces()
     }
 }
 
+// A final merged face keeps certified parent paths even when another input was uninstrumented.
+#[test]
+fn a_coplanar_merge_preserves_proven_parents_with_partial_coverage() {
+    let target = cube();
+    let tool = translated(&target, 2.0);
+    let target_order = target.inspection_order().unwrap().unwrap();
+    target.seed_operation_history(&target_order, 17).unwrap();
+    let read_faces = |result: Body| {
+        let order = result.inspection_order().unwrap().unwrap();
+        result.read_operation_history(&order, &[HistoryOperand::direct(17), HistoryOperand::direct(18)])
+            .unwrap().faces
+    };
+
+    let joined = boolean_pair(&target, &tool, BooleanOp::Union, false).unwrap();
+    let partial_faces = read_faces(joined.refined_topology(true, true).unwrap());
+    assert!(partial_faces.iter().any(|row| matches!(row, HistoryRow::Partial(links)
+        if links.iter().any(|link| link.operand == 0 && link.relation == HistoryRelation::Modified))));
+
+    let tool_order = tool.inspection_order().unwrap().unwrap();
+    tool.seed_operation_history(&tool_order, 18).unwrap();
+    let joined = boolean_pair(&target, &tool, BooleanOp::Union, false).unwrap();
+    let known_faces = read_faces(joined.refined_topology(true, true).unwrap());
+    assert!(known_faces.iter().any(|row| {
+        let HistoryRow::Known(links) = row else {
+            return false;
+        };
+        let parents = links.iter()
+            .filter(|link| link.relation == HistoryRelation::Modified)
+            .map(|link| link.operand)
+            .collect::<std::collections::BTreeSet<_>>();
+        parents == [0, 1].into_iter().collect()
+    }));
+}
+
 fn cube() -> Body {
     Body::seeded_box([-1.0; 3], [2.0; 3]).unwrap()
 }

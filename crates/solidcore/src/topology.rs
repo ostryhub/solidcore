@@ -1727,14 +1727,26 @@ impl Brep {
         occurrence: EntityRef,
         relation: crate::geom::object::ConstructionHistory,
     ) -> Result<()> {
-        let key = self.attributed_key(occurrence, "topology::Brep::mark_operation_history")?;
+        self.record_operation_history_between(occurrence, occurrence, relation)
+    }
+
+    /// Records a construction from another live occurrence in this body.
+    pub(crate) fn record_operation_history_between(
+        &mut self,
+        source: EntityRef,
+        result: EntityRef,
+        relation: crate::geom::object::ConstructionHistory,
+    ) -> Result<()> {
+        let op = "topology::Brep::record_operation_history_between";
+        let source = self.attributed_key(source, op)?;
+        let result = self.attributed_key(result, op)?;
         let Some(handle) = self
             .attributes
-            .find_attribute(key, crate::geom::attribute::ids::OPERATION_HISTORY)
+            .find_attribute(source, crate::geom::attribute::ids::OPERATION_HISTORY)
         else {
             return Ok(());
         };
-        self.attributes.constructed(handle, key, relation)
+        self.attributes.constructed(handle, result, relation)
     }
 
     /// Carries a source history tag onto a newly allocated result occurrence and records its role.

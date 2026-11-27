@@ -199,29 +199,30 @@ impl LinearSweepHistory<'_> {
                     _ => continue,
                 };
                 if let Some(&source) = walls.get(wall) {
+                    let witness = (rim, *wall);
                     rims.entry((source, role))
                         .and_modify(|known| {
-                            if *known != Some(rim) {
+                            if *known != Some(witness) {
                                 *known = None;
                             }
                         })
-                        .or_insert(Some(rim));
+                        .or_insert(Some(witness));
                 }
             }
         }
-        let rims: BTreeMap<_, _> = rims
-            .into_iter()
-            .filter_map(|(key, edge)| edge.map(|edge| (key, edge)))
-            .collect();
-        for (&(source, role), &rim) in &rims {
-            result.record_new_operation_history(
-                self.source,
-                crate::EntityRef::Edge(source),
+        let mut proven_rims = BTreeMap::new();
+        for ((source, role), witness) in rims {
+            let Some((rim, wall)) = witness else {
+                continue;
+            };
+            result.record_operation_history_between(
+                crate::EntityRef::Face(wall),
                 crate::EntityRef::Edge(rim),
                 ConstructionHistory::Generated(role),
             )?;
+            proven_rims.insert((source, role), rim);
         }
-        self.record_longitudinal_edges(result, walls, &rims)
+        self.record_longitudinal_edges(result, walls, &proven_rims)
     }
 
     fn record_longitudinal_edges(
