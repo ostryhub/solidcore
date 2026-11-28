@@ -15,7 +15,7 @@
 use std::f64::consts::PI;
 
 use crate::curve::curve::Curve;
-use crate::curve::path::{rotation, segments_join, PathShape, PathTolerances, Segment};
+use crate::curve::path::{PathShape, PathTolerances, Segment, rotation, segments_join};
 use crate::error::{EntityRef, Result, SolidError};
 use crate::geom::axis2_placement::Axis2Placement;
 use crate::geom::certified::unit;
@@ -23,13 +23,15 @@ use crate::geom::tol::USE_DEFAULT;
 use crate::geom::vector3d::{Point3, Vec3};
 use crate::kernel::Kernel;
 use crate::math::Transform;
-use crate::sweep::api_brep::{create_linear_sweep, create_rotational_sweep};
+use crate::sweep::api_brep::{
+    LinearSweepHistory, create_linear_sweep_with_history, create_rotational_sweep_with_history,
+};
 use crate::topology::brep::p1 as brep_p1;
-use crate::topology::brep::p2::ArenaNotifyState;
+use crate::topology::brep::p2::{ArenaNotifyState, CopyNotifyState, copy_source_ref};
 use crate::topology::brep::p3::new_brep;
-use crate::topology::brep::p5::{stitch_and_orient, StitchAndOrientOptions};
-use crate::topology::brep::p7::copy_faces;
-use crate::topology::brep::p8::{create_planar_faces_with_3d_curves, FaceBuildEnv};
+use crate::topology::brep::p5::{StitchAndOrientOptions, stitch_and_orient};
+use crate::topology::brep::p7::{copy_faces, copy_faces_between_stores};
+use crate::topology::brep::p8::{FaceBuildEnv, create_planar_faces_with_3d_curves};
 use crate::topology::topology_traverser::Marks;
 use crate::topology::{Brep, FaceId};
 
@@ -127,7 +129,7 @@ pub fn sweep_along_segments(
     cap: bool,
     tol: &PathTolerances,
 ) -> Result<(Brep, [Transform; 3])> {
-    sweep_along_segments_with_history(k, profile, segments, cap, tol, |_, _, _| Ok(()))
+    sweep_along_segments_with_history(k, profile, segments, cap, tol, None, |_, _, _| Ok(()))
 }
 
 /// The native operation that produced a face before the swept pieces are stitched.
@@ -148,6 +150,7 @@ pub fn sweep_along_segments_with_history(
     segments: &[Segment],
     cap: bool,
     tol: &PathTolerances,
+    history: Option<&LinearSweepHistory<'_>>,
     mut record: impl FnMut(&mut Brep, SegmentFeature, &[FaceId]) -> Result<()>,
 ) -> Result<(Brep, [Transform; 3])> {
     if segments_join(segments, tol) != PathShape::Is(()) {
@@ -170,27 +173,35 @@ pub fn sweep_along_segments_with_history(
         total += l;
         let section = carried(k, profile, &m)?;
         let refs: Vec<Option<&Curve>> = section.iter().map(Some).collect();
+        let piece_history = history.map(|history| LinearSweepHistory {
+            source: history.source,
+            face: None,
+            edges: history.edges.clone(),
+        });
         let mut piece = match *g {
             Segment::Arc {
                 centre,
                 axis,
                 angle,
                 ..
-            } => create_rotational_sweep(k, &refs, centre, axis, angle * 180.0 / PI, false)?,
+            } => create_rotational_sweep_with_history(
+                k,
+                &refs,
+                centre,
+                axis,
+                angle * 180.0 / PI,
+                false,
+                piece_history,
+            )?,
             Segment::Line { start, end } => {
                 let Some(direction) = unit(end - start) else {
                     return Err(SolidError::invalid_input(OP, "a line without a length"));
                 };
-                create_linear_sweep(k, &refs, direction, l, false)?
+                create_linear_sweep_with_history(k, &refs, direction, l, false, piece_history)?
             }
         };
         let faces = brep_p1::faces(&piece, None)?;
-        let mut state = ArenaNotifyState::new(&piece);
-        state.seed(&b);
-        let mut env = state.env(None);
-        let key_of = env.key_of;
-        let this_face = |f: FaceId| key_of(EntityRef::Face(f));
-        let (targets, copied) = copy_faces(k, &mut piece, &faces, &mut b, false, &this_face, &mut env)?;
+        let (targets, copied) = copy_segment_faces(k, &mut piece, &faces, &mut b)?;
         if !copied {
             return Err(SolidError::sm_err("CopyFaces"));
         }
@@ -199,7 +210,10 @@ pub fn sweep_along_segments_with_history(
     }
     if cap {
         // The caps: the profile where the path starts and where it ends.
-        for (at, feature) in [(start, SegmentFeature::FirstCap), (m, SegmentFeature::LastCap)] {
+        for (at, feature) in [
+            (start, SegmentFeature::FirstCap),
+            (m, SegmentFeature::LastCap),
+        ] {
             let section = carried(k, profile, &at)?;
             let (region, tol) = (b.infinite_region(), b.tolerance());
             let faces = build_faces(&mut b, |b, fenv| {
@@ -221,6 +235,39 @@ pub fn sweep_along_segments_with_history(
     }
     let placed = [start, middle, m].map(|p| Transform::of_placement(&p));
     Ok((b, placed))
+}
+
+fn copy_segment_faces(
+    k: &mut Kernel,
+    piece: &mut Brep,
+    faces: &[FaceId],
+    destination: &mut Brep,
+) -> Result<(Vec<FaceId>, bool)> {
+    if piece.attribute_store().has_operation_history() {
+        let mut state = CopyNotifyState::with_attributes_of(piece, destination)?;
+        let this_face = |face: FaceId| crate::topology::loopuse::notify_ref(EntityRef::Face(face));
+        let copied = copy_faces_between_stores(
+            k,
+            piece,
+            faces,
+            destination,
+            false,
+            &copy_source_ref,
+            &this_face,
+            &mut state.env(None),
+        );
+        let restored = state.restore_attributes(piece, destination);
+        let copied = copied?;
+        restored?;
+        return Ok(copied);
+    }
+
+    let mut state = ArenaNotifyState::new(piece);
+    state.seed(destination);
+    let mut env = state.env(None);
+    let key_of = env.key_of;
+    let this_face = |face: FaceId| key_of(EntityRef::Face(face));
+    copy_faces(k, piece, faces, destination, false, &this_face, &mut env)
 }
 
 #[cfg(test)]

@@ -931,6 +931,21 @@ pub fn sweep_placed(
     sweep_placed_with_history(profile, path, frame, cap, None)
 }
 
+fn record_sweep_faces(
+    result: &mut Brep,
+    faces: &[FaceId],
+    source: &Brep,
+    entity: solidcore::EntityRef,
+    role: solidcore::geom::object::GenerationRole,
+) -> solidcore::Result<()> {
+    for &face in faces {
+        crate::provenance::record_generated_contribution(
+            result, source, entity, solidcore::EntityRef::Face(face), role,
+        )?;
+    }
+    Ok(())
+}
+
 /// The original native occurrences corresponding to ordered sweep inputs.
 pub struct SweepHistorySources<'a> {
     /// Delivered profile and its selected face, when present.
@@ -953,32 +968,7 @@ pub fn sweep_placed_with_history(
     use solidcore::EntityRef;
 
     let contribute = |b: &mut Brep, faces: &[FaceId], source: &Body, entity: EntityRef, role| {
-        let source = source.lock();
-        for &face in faces {
-            crate::provenance::record_generated_contribution(b, &source, entity, EntityRef::Face(face), role)?;
-        }
-        Ok(())
-    };
-    let record = |b: &mut Brep, feature, faces: &[FaceId]| {
-        let Some(sources) = &sources else { return Ok(()); };
-        match feature {
-            SegmentFeature::FirstCap | SegmentFeature::LastCap => {
-                if let (source, Some(face)) = sources.profile {
-                    let role = if matches!(feature, SegmentFeature::FirstCap) { GenerationRole::FirstCap } else { GenerationRole::LastCap };
-                    contribute(b, faces, source, EntityRef::Face(face), role)?;
-                }
-            }
-            SegmentFeature::Wall(index) => {
-                let (source, edges) = sources.rail;
-                if let Some(&edge) = edges.get(index) {
-                    contribute(b, faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
-                }
-                if let [edge] = sources.profile_edges {
-                    contribute(b, faces, sources.profile.0, EntityRef::Edge(edge.edge), GenerationRole::Side)?;
-                }
-            }
-        }
-        Ok(())
+        record_sweep_faces(b, faces, &source.lock(), entity, role)
     };
     let mut placed = unplaced();
     let mut route = SweepRoute::Curve(frame);
@@ -1059,7 +1049,54 @@ pub fn sweep_placed_with_history(
             }
             match path::path_as_segments(k, pieces, &PATH)? {
                 PathShape::Is(segs) => {
-                    return match sweep_along_segments_with_history(k, &made.curves, &segs, cap, &PATH, record) {
+                    let source = sources.as_ref().map(|sources| sources.profile.0.lock());
+                    let history = sources
+                        .as_ref()
+                        .zip(source.as_deref())
+                        .and_then(|(sources, source)| {
+                            let aligned = sources.profile_edges.len() == made.curves.len();
+                            let enabled = source.attribute_store().has_operation_history();
+                            (aligned && enabled).then(|| LinearSweepHistory {
+                                source,
+                                face: None,
+                                edges: sources.profile_edges.to_vec(),
+                            })
+                        });
+                    let record_segment = |result: &mut Brep, feature, faces: &[FaceId]| {
+                        let Some((sources, source)) = sources.as_ref().zip(source.as_deref()) else {
+                            return Ok(());
+                        };
+                        let (entity, role) = match feature {
+                            SegmentFeature::FirstCap | SegmentFeature::LastCap => {
+                                let Some(face) = sources.profile.1 else {
+                                    return Ok(());
+                                };
+                                let role = match feature {
+                                    SegmentFeature::FirstCap => GenerationRole::FirstCap,
+                                    _ => GenerationRole::LastCap,
+                                };
+                                (EntityRef::Face(face), role)
+                            }
+                            SegmentFeature::Wall(index) => {
+                                let (rail, edges) = sources.rail;
+                                if edges.len() != segs.len() {
+                                    return Ok(());
+                                }
+                                let Some(&edge) = edges.get(index) else {
+                                    return Ok(());
+                                };
+                                let entity = EntityRef::Edge(edge);
+                                if !core::ptr::eq(rail, sources.profile.0) {
+                                    return contribute(result, faces, rail, entity, GenerationRole::Side);
+                                }
+                                (entity, GenerationRole::Side)
+                            }
+                        };
+                        record_sweep_faces(result, faces, source, entity, role)
+                    };
+                    return match sweep_along_segments_with_history(
+                        k, &made.curves, &segs, cap, &PATH, history.as_ref(), record_segment,
+                    ) {
                         Ok((b, motions)) => {
                             placed = motions.map(|t| Affine::of(&t));
                             route = SweepRoute::Segments;
@@ -1129,9 +1166,15 @@ pub fn sweep_placed_with_history(
         }
         let mut result = r.sweep;
         if frame == SweepFrame::Translate {
-            record(&mut result.brep, SegmentFeature::FirstCap, &result.start_faces)?;
-            record(&mut result.brep, SegmentFeature::LastCap, &result.end_faces)?;
             if let Some(sources) = &sources {
+                if let (source, Some(face)) = sources.profile {
+                    for (faces, role) in [
+                        (&result.start_faces, GenerationRole::FirstCap),
+                        (&result.end_faces, GenerationRole::LastCap),
+                    ] {
+                        contribute(&mut result.brep, faces, source, EntityRef::Face(face), role)?;
+                    }
+                }
                 let (source, edges) = sources.rail;
                 for &edge in edges {
                     contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
