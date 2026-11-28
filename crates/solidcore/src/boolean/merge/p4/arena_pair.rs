@@ -797,6 +797,18 @@ impl CurveOnClassifyBrep<H> for Objs<&mut ArenaPair<'_>> {
 }
 
 impl ProtoBrep<H> for ArenaPair<'_> {
+    fn record_face_intersection_edge(&mut self, faces: [H; 2], edge: H) -> crate::Result<()> {
+        use crate::geom::a_object::notify_constructed_pair;
+        use crate::geom::object::GenerationRole;
+
+        if !self.attributes.has_operation_history() {
+            return Ok(());
+        }
+        let sources = faces.map(|face| self.keys.object(face.b == 1, EntityRef::Face(fid(face))));
+        let target = self.keys.object(edge.b == 1, EntityRef::Edge(eid(edge)));
+        notify_constructed_pair(self.attributes, sources, target, GenerationRole::FaceIntersection)
+    }
+
     /// `MergeIntoObject` on the operand the classification's object names, through
     /// [`MergeIntervalBrep::merge_context`].
     fn merge_point_class_into_brep(

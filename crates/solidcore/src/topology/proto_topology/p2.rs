@@ -178,6 +178,13 @@ const VD_TOL_FACTOR: f64 = 5.0;
 /// Every method answers for a live handle of the kind it names; `None` is an unknown
 /// handle or one of another kind (a dereference of a bad pointer upstream).
 pub trait ProtoBrep<O>: ProtoGeometry<O> + ProtoTopology<O> {
+    /// Records the geometry owners of a newly imprinted face/face intersection edge.
+    ///
+    /// # Errors
+    /// The owner's construction attribute rejected the edge evidence.
+    fn record_face_intersection_edge(&mut self, _faces: [O; 2], _edge: O) -> Result<()> {
+        Ok(())
+    }
     /// `SmEdge::GetInterval`.
     fn edge_interval(&self, edge: O) -> Option<Extent1d>;
     /// `SmEdge::GetCurve`: the handle of the edge's curve (`Some(None)` for none).
@@ -1142,6 +1149,7 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
         }
 
         // Now do Brep 2.
+        let mut face2_imprint = None;
         let d = self.ed_ref(ed)?;
         if let Some(edge) = along_edge2 {
             self.ed_mut(ed)?.set_final_edge(2, Some(edge));
@@ -1191,6 +1199,7 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
                 }
             };
             self.ed_mut(ed)?.set_final_edge(2, new_e2);
+            face2_imprint = Some((old_f2, new_e2));
 
             // If a Face was split, move the proto topology now on the new Face.
             if let Some(new_f2) = new_f2 {
@@ -1200,6 +1209,12 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
         } else if type2 == PointClassType::Edge {
             let e = as_kind(d.src_topo(2), ClassObjectKind::Edge);
             self.ed_mut(ed)?.set_final_edge(2, e);
+        }
+
+        if let (Some(first), Some((second, second_edge))) = (old_f1, face2_imprint) {
+            for edge in [new_e1, second_edge].into_iter().flatten() {
+                brep.record_face_intersection_edge([first, second], edge)?;
+            }
         }
 
         // Deferred:

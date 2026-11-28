@@ -133,6 +133,8 @@ pub enum GenerationRole {
     TerminatingLimit,
     /// A boundary built from the subtraction tool rather than continued from the stock.
     DifferenceBoundary,
+    /// A Boolean imprint edge made from the intersection of two source faces.
+    FaceIntersection,
     /// A cap constructed around a source vertex.
     Corner,
 }
@@ -149,6 +151,7 @@ impl GenerationRole {
             Self::LastCap => "last-cap",
             Self::TerminatingLimit => "terminating-limit",
             Self::DifferenceBoundary => "difference-boundary",
+            Self::FaceIntersection => "face-intersection",
             Self::Corner => "corner",
         }
     }

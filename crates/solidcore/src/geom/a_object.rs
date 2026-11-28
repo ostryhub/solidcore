@@ -296,6 +296,29 @@ pub fn notify_constructed(
     attributes.constructed(handle, target.key, relation)
 }
 
+/// Records one generated occurrence whose construction requires both named sources.
+///
+/// # Errors
+/// The provenance attribute's handler rejected the construction.
+pub fn notify_constructed_pair(
+    attributes: &mut AttributeStore,
+    sources: [ObjectRef; 2],
+    target: ObjectRef,
+    role: object::GenerationRole,
+) -> Result<()> {
+    if !attributes.has_operation_history() {
+        return Ok(());
+    }
+    let sources = sources.map(|source| source.key);
+    let owner = sources
+        .iter()
+        .find_map(|&key| attributes.find_attribute(key, ids::OPERATION_HISTORY));
+    match owner {
+        Some(owner) => attributes.constructed_pair(owner, sources, target.key, role),
+        None => Ok(()),
+    }
+}
+
 /// Notify with an explicit borrowed lookup for region attribute handlers.
 /// Attribute and callback order is identical to [`notify`].
 ///

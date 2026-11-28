@@ -418,6 +418,29 @@ impl Provenance for HistoryTag {
         }
         Some(constructed)
     }
+
+    fn constructed_pair(
+        &self,
+        sources: [Option<&Self>; 2],
+        target: Option<&Self>,
+        role: GenerationRole,
+    ) -> Option<Self> {
+        let mut joint = Self::default();
+        for source in sources {
+            if let Some(source) = source {
+                let mut contribution = source.clone();
+                contribution.apply(ConstructionHistory::Generated(role));
+                joint.append(&contribution);
+            } else {
+                joint.incomplete = true;
+            }
+        }
+        if let Some(existing) = target.filter(|existing| *existing != &joint) {
+            joint.append(existing);
+            joint.ambiguous = true;
+        }
+        Some(joint)
+    }
 }
 
 pub(crate) fn record_generated_contribution(

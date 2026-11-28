@@ -86,6 +86,16 @@ pub trait Provenance: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stati
     fn constructed(&self, _relation: ConstructionHistory, _target: Option<&Self>) -> Option<Self> {
         None
     }
+
+    /// A generated occurrence with two jointly required sources and an optional prior target.
+    fn constructed_pair(
+        &self,
+        _sources: [Option<&Self>; 2],
+        _target: Option<&Self>,
+        _role: GenerationRole,
+    ) -> Option<Self> {
+        None
+    }
 }
 
 /// The lowest [`Provenance::ID`] an application may take.
@@ -240,6 +250,23 @@ impl<P: Provenance> AttributeHandlers for Carried<P> {
             to,
             self.0.constructed(relation, target.as_ref()),
         ))
+    }
+
+    fn constructed_pair(
+        &self,
+        view: &AttributeView<'_>,
+        inputs: [ObjectKey; 2],
+        to: ObjectKey,
+        role: GenerationRole,
+    ) -> solidcore::Result<Vec<Placement>> {
+        let sources = inputs.map(|key| on::<P>(view, key).map(|(_, value)| value));
+        let target = on::<P>(view, to).map(|(_, value)| value);
+        let updated = self.0.constructed_pair(
+            sources.each_ref().map(Option::as_ref),
+            target.as_ref(),
+            role,
+        );
+        Ok(place(view, to, updated))
     }
 
     fn coincident(

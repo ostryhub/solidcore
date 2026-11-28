@@ -672,6 +672,20 @@ pub trait AttributeHandlers: AttributeHandlersBase {
         Ok(Vec::new())
     }
 
+    /// A new occurrence constructed from both source objects together.
+    ///
+    /// # Errors
+    /// The application's own failures.
+    fn constructed_pair(
+        &self,
+        _view: &AttributeView<'_>,
+        _sources: [ObjectKey; 2],
+        _to: ObjectKey,
+        _role: object::GenerationRole,
+    ) -> Result<Vec<Placement>> {
+        Ok(Vec::new())
+    }
+
     /// `Copy(pFromObj, pToObj)`. Default: [`Placement::Propagate`] to `to`.
     ///
     /// # Errors
@@ -873,6 +887,7 @@ enum AppHandler {
     Merge(ObjectKey, ObjectKey, ObjectKey),
     Coincident(ObjectKey, ObjectKey),
     Constructed(ObjectKey, object::ConstructionHistory),
+    ConstructedPair([ObjectKey; 2], ObjectKey, object::GenerationRole),
     Copy(ObjectKey, ObjectKey),
     Edit(ObjectKey),
     Destruction(ObjectKey),
@@ -1692,6 +1707,22 @@ impl AttributeStore {
             .map(|_| ())
     }
 
+    /// Dispatches a joint construction fact from exactly two inputs.
+    ///
+    /// # Errors
+    /// The application's own failures.
+    pub fn constructed_pair(
+        &mut self,
+        h: AttributeHandle,
+        sources: [ObjectKey; 2],
+        to: ObjectKey,
+        role: object::GenerationRole,
+    ) -> Result<()> {
+        const OP: &str = "geom::attribute::AttributeStore::constructed_pair";
+        self.run_application(h, AppHandler::ConstructedPair(sources, to, role), OP)
+            .map(|_| ())
+    }
+
     /// `Edit(pEditedObject)`: the default handler does nothing (an application
     /// attribute runs [`AttributeHandlers::edit`]).
     pub fn edit(&mut self, h: AttributeHandle, edited: ObjectKey) -> Result<()> {
@@ -1733,6 +1764,9 @@ impl AttributeStore {
             AppHandler::Merge(o1, o2, m) => handlers.merge(&view, o1, o2, m)?,
             AppHandler::Coincident(from, to) => handlers.coincident(&view, from, to)?,
             AppHandler::Constructed(to, role) => handlers.constructed(&view, to, role)?,
+            AppHandler::ConstructedPair(sources, to, role) => {
+                handlers.constructed_pair(&view, sources, to, role)?
+            }
             AppHandler::Copy(from, to) => handlers.copy(&view, from, to)?,
             AppHandler::Edit(edited) => handlers.edit(&view, edited)?,
             AppHandler::Destruction(deleted) => handlers.destruction(&view, deleted)?,
