@@ -80,10 +80,10 @@ use crate::surface::plane::Plane;
 use crate::surface::torus::{Torus, TorusOptions};
 use crate::sweep::topology_sweep::access::SweepAccess;
 use crate::topology::brep::p2::ArenaNotifyState;
-use crate::topology::{Brep, EdgeId, FaceId};
+use crate::topology::{Brep, EdgeId, FaceId, VertexId, vertex};
 
-/// Faces created in the primitive's construction frame, addressed in the returned B-rep.
-/// An absent role has no face, including a conic cap omitted by the constructor's tolerance.
+/// Primitive construction roles addressed in the returned B-rep.
+/// A conic can omit a cap or emit an exact apex at a zero-radius end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrimitiveFaceRoles {
     /// Six axis-aligned box sides.
@@ -114,6 +114,10 @@ pub enum PrimitiveFaceRoles {
         base: Option<FaceId>,
         /// Cap at the construction top, if emitted.
         top: Option<FaceId>,
+        /// The unique constructed vertex at a zero-radius base.
+        base_apex: Option<VertexId>,
+        /// The unique constructed vertex at a zero-radius top.
+        top_apex: Option<VertexId>,
     },
 }
 
@@ -334,7 +338,16 @@ pub fn create_cylinder_with_face_roles(
     let (side, base, top) = pc.create_cylinder_faces(k, &mut brep, height, radius, &frame)?;
     // (not upstream: the port's cached topology fields, true for the caller)
     brep.refresh_cached_topology();
-    Ok((brep, PrimitiveFaceRoles::Conic { side, base, top }))
+    Ok((
+        brep,
+        PrimitiveFaceRoles::Conic {
+            side,
+            base,
+            top,
+            base_apex: None,
+            top_apex: None,
+        },
+    ))
 }
 
 /// The cylinder surface (no caps) of `radius` about the Z axis through `origin`,
@@ -380,7 +393,7 @@ pub fn create_cone(
     radius_top: f64,
     height: f64,
 ) -> Result<Brep> {
-    create_cone_with_face_roles(k, origin, radius_base, radius_top, height).map(|(brep, _)| brep)
+    create_cone_with_face_roles(k, origin, radius_base, radius_top, height, false).map(|(brep, _)| brep)
 }
 
 /// Creates the same cone and returns its side and any emitted caps.
@@ -390,6 +403,7 @@ pub fn create_cone_with_face_roles(
     radius_base: f64,
     radius_top: f64,
     height: f64,
+    record_apex: bool,
 ) -> Result<(Brep, PrimitiveFaceRoles)> {
     if !cone_dims_valid(radius_base, radius_top, height) {
         return Err(SolidError::invalid_input(
@@ -405,7 +419,42 @@ pub fn create_cone_with_face_roles(
         model.set_editing(PrimitiveModel::MAIN, false)?;
         Ok(faces)
     })?;
-    Ok((brep, PrimitiveFaceRoles::Conic { side, base, top }))
+    let base_apex = if record_apex && radius_base == 0.0 {
+        conic_apex(&brep, side, origin).ok().flatten()
+    } else {
+        None
+    };
+    let top_apex = if record_apex && radius_top == 0.0 {
+        conic_apex(&brep, side, origin + Vec3::new(0.0, 0.0, height)).ok().flatten()
+    } else {
+        None
+    };
+    Ok((
+        brep,
+        PrimitiveFaceRoles::Conic {
+            side,
+            base,
+            top,
+            base_apex,
+            top_apex,
+        },
+    ))
+}
+
+fn conic_apex(body: &Brep, side: FaceId, axis_end: Point3) -> Result<Option<VertexId>> {
+    // A zero-radius end collapses to the analytic axis endpoint in this
+    // constructor. The actual side must have a unique vertex at that end.
+    let mut found = None;
+    for candidate in crate::topology::face::p4::vertices(body, side, None, false, None)? {
+        let point = vertex::point(body, candidate)?;
+        if point.distance(axis_end) <= body.tolerance() {
+            if found.is_some_and(|other| other != candidate) {
+                return Ok(None);
+            }
+            found = Some(candidate);
+        }
+    }
+    Ok(found)
 }
 
 /// The cone surface from the base circle of `radius_base` centred at `origin` to the

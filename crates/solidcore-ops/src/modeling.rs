@@ -95,7 +95,7 @@ impl Body {
         reverse: Option<&[[f64; 4]; 4]>,
         placement: &[[f64; 4]; 4],
     ) -> Result<Self> {
-        Self::placed_cone_with_face_roles(base_radius, top_radius, height, reverse, placement)
+        Self::placed_cone_with_face_roles(base_radius, top_radius, height, reverse, placement, false)
             .map(|(body, _)| body)
     }
 
@@ -106,6 +106,7 @@ impl Body {
         height: f64,
         reverse: Option<&[[f64; 4]; 4]>,
         placement: &[[f64; 4]; 4],
+        record_apex: bool,
     ) -> Result<(Self, PrimitiveFaceRoles)> {
         run("create_cone", |kernel| {
             seed_command(kernel);
@@ -115,11 +116,20 @@ impl Body {
                 base_radius,
                 top_radius,
                 height,
+                record_apex,
             )?;
             if let Some(reverse) = reverse {
                 transform_matrix(kernel, &mut body, reverse, false)?;
-                if let PrimitiveFaceRoles::Conic { base, top, .. } = &mut roles {
+                if let PrimitiveFaceRoles::Conic {
+                    base,
+                    top,
+                    base_apex,
+                    top_apex,
+                    ..
+                } = &mut roles
+                {
                     std::mem::swap(base, top);
+                    std::mem::swap(base_apex, top_apex);
                 }
             }
             transform_matrix(kernel, &mut body, placement, false)?;
