@@ -314,7 +314,12 @@ pub fn boolean_pair(a: &Body, b: &Body, op: BooleanOp, post_process: bool) -> Re
         if is_subtraction && records_history {
             mark_subtraction_boundary(&mut right)?;
         }
-        let outcome = sm::boolean_with_options(kernel, left, right, kind, options)?;
+        let mut outcome = sm::boolean_with_options(kernel, left, right, kind, options)?;
+        if op == BooleanOp::Union && !post_process && outcome.result.attribute_store().has_operation_history() {
+            for operand in [a, b] {
+                crate::provenance::record_retained_union_edges(kernel, &operand.lock(), &mut outcome.result)?;
+            }
+        }
         Ok(Ok(Body::new(outcome.result)))
     })?
 }

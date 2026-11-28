@@ -214,7 +214,7 @@ pub(super) fn continue_occurrence(
     });
     tag.append(&proof);
     attach(result, target, tag).map_err(|_| {
-        SolidError::invalid_input("offset topology history", "invalid result occurrence")
+        SolidError::invalid_input("same-kind topology history", "invalid result occurrence")
     })
 }
 

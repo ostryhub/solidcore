@@ -2,8 +2,10 @@
 
 mod shell_openings;
 mod surface_edit_topology;
+mod union_boundaries;
 pub(crate) use shell_openings::record_opening_boundaries;
 pub(crate) use surface_edit_topology::record_offset_topology;
+pub(crate) use union_boundaries::record_retained_union_edges;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
