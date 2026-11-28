@@ -51,7 +51,7 @@ use crate::nurbs::crv_fit::p1::{
     DerivEnd, ParamMethod,
 };
 use crate::nurbs::crv_fit::p2::{calc_matrix, cpts_with_matrix, deriv_matrix, MatrixEnds};
-use crate::nurbs::crv_tool::p2::make_compatible_knot_tol_traced;
+use crate::nurbs::crv_tool::p2::{make_compatible_knot_tol_traced, EntryKnots};
 use crate::nurbs::funcs_basic::CurveFunction;
 use crate::nurbs::geom::{cpts_are_colinear, dist_cpolygon, dist_pt_pt, ColinearDim};
 use crate::nurbs::index;
@@ -315,6 +315,14 @@ fn adjust_cols(
 pub fn create_skin_srf_boundary_continuity(
     cur: &mut [Curve],
     opt: &mut SkinBoundaryOptions,
+) -> Result<Surface> {
+    create_skin_srf_boundary_continuity_with_trace(cur, opt, None)
+}
+
+pub(crate) fn create_skin_srf_boundary_continuity_with_trace(
+    cur: &mut [Curve],
+    opt: &mut SkinBoundaryOptions,
+    entry_knots: Option<&mut Vec<EntryKnots>>,
 ) -> Result<Surface> {
     use Boundary::{Bottom, Left, Right, Top};
     let k = dec1(cur.len())?;
@@ -900,6 +908,9 @@ pub fn create_skin_srf_boundary_continuity(
                     put(&mut alias, *e, false)?;
                 }
             }
+        }
+        if let Some(entry_knots) = entry_knots {
+            entry_knots.extend(trace.into_iter().take(k + 1));
         }
     }
 

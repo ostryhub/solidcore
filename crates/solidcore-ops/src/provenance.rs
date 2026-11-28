@@ -18,6 +18,7 @@ mod operation_history;
 pub(crate) use operation_history::{record_offset_topology, record_opening_boundaries};
 
 pub(crate) use operation_history::record_generated_contribution;
+pub(crate) use operation_history::record_generated_path;
 
 pub use operation_history::{
     ConstructionStage, HistoryAddress, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow,

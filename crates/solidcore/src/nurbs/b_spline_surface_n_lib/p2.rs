@@ -1018,7 +1018,20 @@ impl BSplineSurface {
         cross_sections: &[BSplineCurve],
         opts: SkinnedSurfaceOptions<'_>,
     ) -> Result<Self> {
+        Self::create_skinned_surface_with_trace(k, cross_sections, opts, None)
+    }
+
+    pub(crate) fn create_skinned_surface_with_trace(
+        k: &crate::kernel::Kernel,
+        cross_sections: &[BSplineCurve],
+        opts: SkinnedSurfaceOptions<'_>,
+        mut entry_knots: Option<&mut Vec<crate::nurbs::crv_tool::p2::EntryKnots>>,
+    ) -> Result<Self> {
         const OP: &str = OP_SKIN;
+        if let Some(entry_knots) = entry_knots.as_deref_mut() {
+            entry_knots.clear();
+        }
+
         let SkinnedSurfaceOptions {
             synchronized,
             cross_section_surf_param,
@@ -1306,7 +1319,16 @@ impl BSplineSurface {
                 ts: int_params,
                 kns: nl_knots,
             };
-            match create_skin_srf_boundary_continuity(&mut curves, &mut sk) {
+            let attempt = crate::nurbs::srf_adv::p5::create_skin_srf_boundary_continuity_with_trace(
+                &mut curves, &mut sk, entry_knots.as_deref_mut(),
+            );
+            if attempt.is_err() {
+                // Later attempts can start from sections already edited by the first.
+                if let Some(entry_knots) = entry_knots {
+                    entry_knots.clear();
+                }
+            }
+            match attempt {
                 Ok(s) => s,
                 Err(e @ (SolidError::Unported { .. } | SolidError::Cancelled { .. })) => {
                     return Err(e)

@@ -17,6 +17,11 @@
 // The range tests refuse NaN by negation (`!(x > y)`), kept as written.
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::nonminimal_bool)]
 
+mod loft_history;
+mod open_curve_history;
+
+use self::loft_history::{circular_loft_sources, LoftSectionEdge};
+
 use std::f64::consts::PI;
 
 use solidcore::curve::arc::{self, ArcDefinition};
@@ -953,7 +958,7 @@ pub struct SweepHistorySources<'a> {
     /// Generating native edges in the same order as the profile curves.
     pub profile_edges: &'a [LinearSweepCurveSource],
     /// Path owner and ordered native edges.
-    pub rail: (&'a Body, &'a [solidcore::EdgeId]),
+    pub rail: (&'a Body, &'a [Option<solidcore::EdgeId>]),
 }
 
 /// Sweeps a profile and records constructive cap and rail facts beside the native witnesses.
@@ -1082,7 +1087,7 @@ pub fn sweep_placed_with_history(
                                 if edges.len() != segs.len() {
                                     return Ok(());
                                 }
-                                let Some(&edge) = edges.get(index) else {
+                                let Some(edge) = edges.get(index).copied().flatten() else {
                                     return Ok(());
                                 };
                                 let entity = EntityRef::Edge(edge);
@@ -1167,6 +1172,9 @@ pub fn sweep_placed_with_history(
         let mut result = r.sweep;
         if frame == SweepFrame::Translate {
             if let Some(sources) = &sources {
+                if !cap && !closed && matches!(profile, [Curve::Line { .. }]) && path.len() == 1 {
+                    open_curve_history::record(&mut result.brep, &result.side_faces, r.placements, sources)?;
+                }
                 if let (source, Some(face)) = sources.profile {
                     for (faces, role) in [
                         (&result.start_faces, GenerationRole::FirstCap),
@@ -1176,7 +1184,7 @@ pub fn sweep_placed_with_history(
                     }
                 }
                 let (source, edges) = sources.rail;
-                for &edge in edges {
+                for &edge in edges.iter().flatten() {
                     contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
                 }
                 if let [edge] = sources.profile_edges {
@@ -1323,13 +1331,28 @@ pub fn loft_with_ordered_source_history(
         }
         let mut curves = Vec::new();
         let mut counts = Vec::with_capacity(sections.len());
+        let mut prepared_sources = Vec::new();
+        let sources_are_aligned = sections.iter().map(Vec::len).sum::<usize>() == section_edges.len();
         if let Some(wall) = wall {
             if !wall.offset.is_finite() || wall.offset == 0.0 {
                 return Ok(Err(Error::Argument));
             }
+            let mut start = 0;
             for section in sections {
                 let made = parsed!(parse(k, section));
                 let offset = loft_offset_ring(k, &made.curves, wall)?;
+                if sources_are_aligned {
+                    let sources = match made.curves.as_slice() {
+                        [profile] => circular_loft_sources(profile, &offset, section_edges.get(start).copied().flatten()),
+                        _ => None,
+                    };
+                    if let Some(sources) = sources {
+                        prepared_sources.extend(sources);
+                    } else {
+                        prepared_sources.extend(offset.iter().map(|_| None));
+                    }
+                }
+                start += section.len();
                 counts.push(offset.len());
                 curves.extend(offset);
             }
@@ -1337,54 +1360,44 @@ pub fn loft_with_ordered_source_history(
             let all: Vec<Curve> = sections.iter().flatten().cloned().collect();
             curves = parsed!(parse(k, &all)).curves;
             counts.extend(sections.iter().map(Vec::len));
+            prepared_sources.extend(section_edges.iter().map(|source| {
+                source.map(|(body, edge)| LoftSectionEdge { body, edge, displaced: false })
+            }));
         }
         let refs: Vec<_> = curves.iter().map(Some).collect();
         let mut record = |brep: &mut Brep, patches: &[SkinPatchSource]| {
             for patch in patches {
                 let selected = patch.curves
                     .iter()
-                    .map(|&slot| section_edges.get(slot).copied().flatten())
+                    .map(|&slot| prepared_sources.get(slot).copied().flatten())
                     .collect::<Option<Vec<_>>>();
                 if let Some(selected) = selected.filter(|sources| {
-                    sources.iter().all(|(body, edge)| {
-                        body.lock()
-                            .find_attribute(
-                                EntityRef::Edge(*edge),
-                                solidcore::geom::attribute::ids::OPERATION_HISTORY,
-                            )
+                    sources.iter().all(|source| {
+                        source.body.lock()
+                            .find_attribute(EntityRef::Edge(source.edge), solidcore::geom::attribute::ids::OPERATION_HISTORY)
                             .is_some()
                     })
                 }) {
-                    for (body, edge) in selected {
-                        crate::provenance::record_generated_contribution(
-                            brep,
-                            &body.lock(),
-                            EntityRef::Edge(edge),
-                            EntityRef::Face(patch.face),
-                            GenerationRole::Side,
-                        )?;
+                    for source in selected {
+                        source.contribute(brep, EntityRef::Face(patch.face), GenerationRole::Side)?;
                     }
                 }
                 for rim in patch.rims.iter().flatten() {
-                    let Some((body, edge)) = section_edges.get(rim.curve).copied().flatten() else {
+                    let Some(source) = prepared_sources.get(rim.curve).copied().flatten() else {
                         continue;
                     };
-                    let source = body.lock();
                     for target in [Some(rim.edge), rim.cap_edge].into_iter().flatten() {
-                        crate::provenance::record_generated_contribution(
-                            brep,
-                            &source,
-                            EntityRef::Edge(edge),
-                            EntityRef::Edge(target),
-                            rim.role,
-                        )?;
-                        record_loft_rim_endpoints(&source, edge, brep, target, rim.role)?;
+                        source.contribute(brep, EntityRef::Edge(target), rim.role)?;
+                        if !source.displaced {
+                            record_loft_rim_endpoints(&source.body.lock(), source.edge, brep, target, rim.role)?;
+                        }
                     }
                 }
             }
             Ok(())
         };
-        let history = (wall.is_none() && section_edges.len() == refs.len()).then_some(&mut record as &mut _);
+        let has_history = prepared_sources.len() == refs.len() && prepared_sources.iter().any(Option::is_some);
+        let history = has_history.then_some(&mut record as &mut _);
         match create_skin_primitive_with_history(k, &counts, &refs, degree as usize, cap, history) {
             Ok(mut result) => {
                 for ((faces, source), role) in [

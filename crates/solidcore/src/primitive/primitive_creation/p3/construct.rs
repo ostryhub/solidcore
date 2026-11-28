@@ -294,7 +294,8 @@ impl PrimitiveCreation {
                 .filter(|(_, l)| **l == layer)
                 .map(|(c, _)| c.clone())
                 .collect();
-            let surface = BSplineSurface::create_skinned_surface(
+            let mut compatibility = Vec::new();
+            let surface = BSplineSurface::create_skinned_surface_with_trace(
                 a.kernel(brep)?,
                 &curves,
                 SkinnedSurfaceOptions {
@@ -303,6 +304,7 @@ impl PrimitiveCreation {
                     deriv_surfs: Some([None, None]),
                     ..Default::default()
                 },
+                history.is_some().then_some(&mut compatibility),
             )?;
             let proof = if history.is_some() && section_uses.len() == layers.len() {
                 let sources = section_uses.iter().zip(&layers)
@@ -310,7 +312,7 @@ impl PrimitiveCreation {
                     .map(|(section, _)| section.as_deref())
                     .collect::<Option<Vec<_>>>();
                 sources.and_then(|sources| {
-                    SkinPatchProjection::from_linear_sections(&surface, &curves, sources)
+                    SkinPatchProjection::from_sections(&surface, &curves, sources, &compatibility)
                 })
             } else {
                 None

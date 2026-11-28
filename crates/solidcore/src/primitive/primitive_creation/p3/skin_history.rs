@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::geom::object::GenerationRole;
 use crate::nurbs::b_spline_curve::p1::BSplineCurve;
 use crate::nurbs::b_spline_surface::p1::{BSplineSurface, SurfParamType};
+use crate::nurbs::crv_tool::p2::EntryKnots;
 use crate::topology::{brep::p8::FaceInRegion, Brep, EdgeId, FaceId};
 
 /// Receipt from the generated face domain to the actual ordered input curves.
@@ -75,45 +76,66 @@ impl SkinHistory {
 
 pub(super) struct SkinPatchProjection<'a> {
     stations: Vec<f64>,
-    section_breaks: Vec<f64>,
-    section_curves: Vec<&'a [usize]>,
+    sections: Vec<SectionPartition<'a>>,
     ruled: bool,
 }
 
+struct SectionPartition<'a> {
+    breaks: Vec<f64>,
+    curves: &'a [usize],
+}
+
 impl<'a> SkinPatchProjection<'a> {
-    // In this bounded case each input curve contributes one linear knot span.
-    // Identical breaks cannot be shifted or interleaved by section compatibility.
-    // Check the generated surface kept those breaks before using its patch domains.
-    pub(super) fn from_linear_sections(
+    // Each input curve contributes one linear span. Use the original knot
+    // arrays actually edited by compatibility before it inserts extra knots.
+    pub(super) fn from_sections(
         surface: &BSplineSurface,
         curves: &[BSplineCurve],
         section_curves: Vec<&'a [usize]>,
+        compatibility: &[EntryKnots],
     ) -> Option<Self> {
-        if curves.len() != section_curves.len() || surface.degree(SurfParamType::V) != 1 {
+        if curves.len() != section_curves.len() || compatibility.len() != section_curves.len() {
             return None;
         }
-        let (section_breaks, _) = surface.knots(SurfParamType::V, None).ok()?;
-        let stays_aligned = curves.iter().zip(&section_curves).all(|(curve, sources)| {
-            let Ok(1) = curve.degree() else {
-                return false;
-            };
-            let Ok((knots, _)) = curve.knots(None) else {
-                return false;
-            };
-            knots.len() == sources.len() + 1 && knots == section_breaks
-        });
-        if !stays_aligned {
-            return None;
-        }
+        let (surface_knots, _) = surface.knots(SurfParamType::V, None).ok()?;
+        let whole = [*surface_knots.first()?, *surface_knots.last()?];
+        let is_piecewise_linear = surface.degree(SurfParamType::V) == 1;
+        let sections = curves
+            .iter()
+            .zip(section_curves)
+            .zip(compatibility)
+            .map(|((curve, sources), entry)| {
+                if sources.len() == 1 {
+                    return Some(SectionPartition {
+                        breaks: whole.to_vec(),
+                        curves: sources,
+                    });
+                }
+                if !is_piecewise_linear || curve.degree().ok()? != 1 {
+                    return None;
+                }
+                let mut breaks = entry.knots.clone();
+                breaks.dedup();
+                let preserves_spans = breaks.len() == sources.len() + 1;
+                let spans_are_in_surface = breaks.iter().all(|knot| {
+                    surface_knots
+                        .binary_search_by(|current| current.total_cmp(knot))
+                        .is_ok()
+                });
+                (preserves_spans && spans_are_in_surface).then_some(SectionPartition {
+                    breaks,
+                    curves: sources,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
         let (stations, _) = surface.knots(SurfParamType::U, None).ok()?;
         let ruled = surface.degree(SurfParamType::U) == 1;
-        if ruled && stations.len() != section_curves.len() {
+        if ruled && stations.len() != sections.len() {
             return None;
         }
         Some(Self {
             stations,
-            section_breaks,
-            section_curves,
+            sections,
             ruled,
         })
     }
@@ -129,19 +151,16 @@ impl<'a> SkinPatchProjection<'a> {
         };
         let bounds = surface.natural_uv_domain_if_built();
         let transverse = [bounds.min().y, bounds.max().y];
-        let Some(side) = span_index(&self.section_breaks, transverse) else {
-            return Ok(None);
-        };
         let lengthwise = [bounds.min().x, bounds.max().x];
         let contributing_sections = if self.ruled {
             let Some(first) = span_index(&self.stations, lengthwise) else {
                 return Ok(None);
             };
-            self.section_curves.get(first..first + 2)
+            self.sections.get(first..first + 2)
         } else if self.stations.first() == lengthwise.first()
             && self.stations.last() == lengthwise.last()
         {
-            Some(self.section_curves.as_slice())
+            Some(self.sections.as_slice())
         } else {
             None
         };
@@ -150,7 +169,14 @@ impl<'a> SkinPatchProjection<'a> {
         };
         let Some(curves) = contributing_sections
             .iter()
-            .map(|section| section.get(side).copied())
+            .map(|section| {
+                let span = section.breaks.windows(2).position(|ends| {
+                    ends[0] <= transverse[0]
+                        && transverse[1] <= ends[1]
+                        && transverse[0] < transverse[1]
+                })?;
+                section.curves.get(span).copied()
+            })
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);

@@ -459,11 +459,22 @@ pub(crate) fn record_generated_contribution(
     to: solidcore::EntityRef,
     role: GenerationRole,
 ) -> solidcore::Result<()> {
-    let Some(contribution) = super::read::<HistoryTag>(source, from).and_then(|tag| {
-        tag.constructed(ConstructionHistory::Generated(role), None)
-    }) else {
+    record_generated_path(result, source, from, to, [role])
+}
+
+pub(crate) fn record_generated_path(
+    result: &mut solidcore::Brep,
+    source: &solidcore::Brep,
+    from: solidcore::EntityRef,
+    to: solidcore::EntityRef,
+    path: impl IntoIterator<Item = GenerationRole>,
+) -> solidcore::Result<()> {
+    let Some(mut contribution) = super::read::<HistoryTag>(source, from) else {
         return Ok(());
     };
+    for role in path {
+        contribution.apply(ConstructionHistory::Generated(role));
+    }
     let mut tag = super::read::<HistoryTag>(result, to).unwrap_or_else(|| contribution.clone());
     tag.append(&contribution);
     super::attach(result, to, tag).map_err(|_| {
