@@ -10,6 +10,7 @@
 use solidcore::boolean::api_brep::{self as sm, Boolean2dOutcome};
 use solidcore::boolean::merge::MergeOptions;
 use solidcore::geom::a_object::BooleanOperation;
+use solidcore::geom::object::{ConstructionHistory, GenerationRole};
 use solidcore::kernel::Kernel;
 use solidcore::primitive::primitive_creation::p1::Boolean2d;
 use solidcore::Brep;
@@ -307,8 +308,30 @@ pub fn boolean_pair(a: &Body, b: &Body, op: BooleanOp, post_process: bool) -> Re
         }
         seed_command(kernel);
         let left = copy_operand(kernel, a)?;
-        let right = copy_operand(kernel, b)?;
+        let mut right = copy_operand(kernel, b)?;
+        let is_subtraction = op == BooleanOp::Subtract;
+        let records_history = right.attribute_store().has_operation_history();
+        if is_subtraction && records_history {
+            mark_subtraction_boundary(&mut right)?;
+        }
         let outcome = sm::boolean_with_options(kernel, left, right, kind, options)?;
         Ok(Ok(Body::new(outcome.result)))
     })?
+}
+
+fn mark_subtraction_boundary(tool: &mut Brep) -> KernelResult<()> {
+    use solidcore::topology::brep::p1;
+    use solidcore::EntityRef;
+
+    let role = ConstructionHistory::Generated(GenerationRole::DifferenceBoundary);
+    for face in p1::faces(tool, None)? {
+        tool.mark_operation_history(EntityRef::Face(face), role)?;
+    }
+    for edge in p1::edges(tool, None)? {
+        tool.mark_operation_history(EntityRef::Edge(edge), role)?;
+    }
+    for vertex in p1::vertices(tool, None)? {
+        tool.mark_operation_history(EntityRef::Vertex(vertex), role)?;
+    }
+    Ok(())
 }

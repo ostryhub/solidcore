@@ -131,6 +131,8 @@ pub enum GenerationRole {
     LastCap,
     /// The limiting occurrence selected to terminate a sweep.
     TerminatingLimit,
+    /// A boundary built from the subtraction tool rather than continued from the stock.
+    DifferenceBoundary,
     /// A cap constructed around a source vertex.
     Corner,
 }
@@ -146,6 +148,7 @@ impl GenerationRole {
             Self::FirstCap => "first-cap",
             Self::LastCap => "last-cap",
             Self::TerminatingLimit => "terminating-limit",
+            Self::DifferenceBoundary => "difference-boundary",
             Self::Corner => "corner",
         }
     }

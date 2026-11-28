@@ -429,6 +429,19 @@ impl TopologySweep {
         Ok(())
     }
 
+    fn record_generation(
+        &self,
+        access: &mut impl SweepAccess,
+        source: (crate::topology::BrepId, crate::EntityRef),
+        target: (crate::topology::BrepId, crate::EntityRef),
+        role: GenerationRole,
+    ) -> Result<()> {
+        if self.record_history {
+            access.record_constructed(source, target, ConstructionHistory::Generated(role))?;
+        }
+        Ok(())
+    }
+
     /// `SweepEdgeHigh`, including mappings and tolerances after face construction.
     pub fn sweep_edge_high(
         &mut self,
@@ -485,23 +498,35 @@ impl TopologySweep {
         })?;
         // pStrutC is always NULL: its only assignment is in the upstream #if 0.
         self.set_higher(Some(e(original)), Some(f(built.face)));
-        if self.record_history {
-            a.record_constructed(
-                (original.0, crate::EntityRef::Edge(original.1)),
-                (built.face.0, crate::EntityRef::Face(built.face.1)),
-                ConstructionHistory::Generated(GenerationRole::Side),
-            )?;
-        }
+        self.record_generation(
+            a,
+            (original.0, crate::EntityRef::Edge(original.1)),
+            (built.face.0, crate::EntityRef::Face(built.face.1)),
+            GenerationRole::Side,
+        )?;
         let owner = |index: usize| required(built.curve_edges.get(index).copied().flatten());
         // `s3DCurves.FindElement(curve)`: MakeFaceWithCurves deleted (and nulled the
         // slot of) a degenerate curve or one coincident with an earlier edge: stale
         let live = |index: usize| built.curve_edges.get(index).copied().flatten().is_some();
         if let Some(index) = swept.start_curve {
-            set_edge_tolerance(a, owner(index)?, swept.start_curve_tol)?;
+            let new = owner(index)?;
+            set_edge_tolerance(a, new, swept.start_curve_tol)?;
+            self.record_generation(
+                a,
+                (built.face.0, crate::EntityRef::Face(built.face.1)),
+                (new.0, crate::EntityRef::Edge(new.1)),
+                GenerationRole::FirstCap,
+            )?;
         }
         if let Some(index) = swept.far_end_curve.filter(|&i| i < curve_count && live(i)) {
             let new = owner(index)?;
             set_edge_tolerance(a, new, swept.edge_tol)?;
+            self.record_generation(
+                a,
+                (built.face.0, crate::EntityRef::Face(built.face.1)),
+                (new.0, crate::EntityRef::Edge(new.1)),
+                GenerationRole::LastCap,
+            )?;
             self.set_same(Some(e(original)), Some(e(new)));
             result.far_edge = Some(new);
         } else {
@@ -513,6 +538,12 @@ impl TopologySweep {
         {
             let new = owner(index)?;
             set_edge_tolerance(a, new, swept.start_vert_edge_tol)?;
+            self.record_generation(
+                a,
+                (start.0, crate::EntityRef::Vertex(start.1)),
+                (new.0, crate::EntityRef::Edge(new.1)),
+                GenerationRole::Side,
+            )?;
             let (s, t) = endpoints(a, new)?;
             let p = vertex::point(a.brep(start.0)?, start.1)?;
             let ds = (vertex::point(a.brep(s.0)?, s.1)? - p).length();
@@ -534,6 +565,12 @@ impl TopologySweep {
         if let Some(index) = swept.end_vert_curve.filter(|&i| i < curve_count && live(i)) {
             let new = owner(index)?;
             set_edge_tolerance(a, new, swept.end_vert_edge_tol)?;
+            self.record_generation(
+                a,
+                (end.0, crate::EntityRef::Vertex(end.1)),
+                (new.0, crate::EntityRef::Edge(new.1)),
+                GenerationRole::Side,
+            )?;
             let (s, t) = endpoints(a, new)?;
             let p = vertex::point(a.brep(end.0)?, end.1)?;
             let ds = (vertex::point(a.brep(s.0)?, s.1)? - p).length();
@@ -660,6 +697,12 @@ impl TopologySweep {
                 continue;
             };
             set_edge_tolerance(a, new, required(tolerances.get(i).copied())?)?;
+            self.record_generation(
+                a,
+                (old.0, crate::EntityRef::Edge(old.1)),
+                (new.0, crate::EntityRef::Edge(new.1)),
+                GenerationRole::LastCap,
+            )?;
             self.set_same(Some(e(old)), Some(e(new)));
             let (s, t) = endpoints(a, old)?;
             let (ns, nt) = endpoints(a, new)?;
@@ -670,13 +713,12 @@ impl TopologySweep {
         }
         self.map_vertex_loops(a, original, &built)?;
         self.set_same(Some(f(original)), Some(f(built.face)));
-        if self.record_history {
-            a.record_constructed(
-                (original.0, crate::EntityRef::Face(original.1)),
-                (built.face.0, crate::EntityRef::Face(built.face.1)),
-                ConstructionHistory::Generated(GenerationRole::LastCap),
-            )?;
-        }
+        self.record_generation(
+            a,
+            (original.0, crate::EntityRef::Face(original.1)),
+            (built.face.0, crate::EntityRef::Face(built.face.1)),
+            GenerationRole::LastCap,
+        )?;
         if self.do_tagging {
             let mut tag = required(a.tag(f(original))?)?;
             tag.primary_ordinal = tag.primary_ordinal.wrapping_sub(tag_ids::SWEEP_STEP_DELTA);
