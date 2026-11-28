@@ -5055,8 +5055,20 @@ impl FaceConstructionAccess<FilletObject> for SessionObjects<'_> {
             .solvers
             .get(sid.0 as usize)
             .and_then(Option::as_ref)
-            .ok_or_else(|| invalid("face geometry solver is not live"))?
-            .base();
+            .ok_or_else(|| invalid("face geometry solver is not live"))?;
+        let track_boundaries = self.attributes.has_operation_history()
+            && !matches!(solver, SolverObject::SurfaceSurface(_));
+        let solver = solver.base();
+        let history = if track_boundaries {
+            solver.edgeuse(0)?
+                .and_then(|usage| crate::topology::edgeuse::p1::edge(self.target, usage).ok().flatten())
+                .map(|source_edge| crate::blend::fillet_geom::p4::BlendBoundaryHistory {
+                    target: &*self.target,
+                    source_edge,
+                })
+        } else {
+            None
+        };
         let body = self
             .intermediate
             .as_mut()
@@ -5074,7 +5086,7 @@ impl FaceConstructionAccess<FilletObject> for SessionObjects<'_> {
                 key_of: &key_of,
             };
             self.pseudo
-                .make_face_brep_with_solver(k, id, sid, solver, body, &mut env)
+                .make_face_brep_with_solver_and_history(k, id, sid, solver, body, &mut env, history)
         })?
     }
 }

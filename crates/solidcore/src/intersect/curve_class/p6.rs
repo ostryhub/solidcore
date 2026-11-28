@@ -998,6 +998,8 @@ impl<O: ClassObject> CurveClassification<O> {
             with_gap_zone_tol_3d,
         )?;
 
+        a.record_face_imprint(self.curve(), new_e)?;
+
         // update the outputs
         if let Some(f) = new_f {
             out.new_faces.push(f);
@@ -1259,6 +1261,11 @@ pub trait MergeIntervalBrep<O>: ClassGeometryMut<O> {
     ) -> Option<MergeContextWithIdentity<'_, O>> {
         self.merge_context(object).map(Into::into)
     }
+
+    /// Reports a newly constructed face interval before it is related or stitched.
+    fn record_face_imprint(&mut self, _input_curve: Option<O>, _result: O) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// `pc.MergeIntoObject(srcPoint)` on the B-rep a [`MergeIntervalBrep`] hands out for the
@@ -1369,6 +1376,9 @@ pub(super) trait Imprint<O: ClassObject> {
         interval: Extent1d,
         curve_zone_tol_3d: f64,
     ) -> Result<(O, Option<O>)>;
+    fn record_face_imprint(&mut self, _input_curve: Option<O>, _result: O) -> Result<()> {
+        Ok(())
+    }
     /// `pEdge->SetTolerance(tol)` (defaults: only if larger, cascade to boundaries).
     fn set_edge_tolerance(&mut self, edge: O, tolerance: f64) -> Result<()>;
     /// `pVertex->SetExact(exact)`.
@@ -1778,6 +1788,9 @@ impl<O: ClassObject, G: MergeIntervalBrep<O>> Imprint<O> for Mutable<'_, G> {
             (ctx.handle)(EntityRef::Edge(made.edge)),
             made.face.map(|f| (ctx.handle)(EntityRef::Face(f))),
         ))
+    }
+    fn record_face_imprint(&mut self, input_curve: Option<O>, result: O) -> Result<()> {
+        self.g.record_face_imprint(input_curve, result)
     }
     fn set_edge_tolerance(&mut self, edge: O, tolerance: f64) -> Result<()> {
         let (ctx, _) = context_with(&mut *self.g, edge, &[])?;

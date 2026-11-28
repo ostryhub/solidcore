@@ -1,6 +1,6 @@
 //! Existing notified topology edits on the provider's actual bodies.
 
-use super::{invalid, EntityRef, FilletObject, InsertionBody, InsertionGeometry, Result};
+use super::{invalid, EntityRef, FilletBody, FilletObject, InsertionBody, InsertionGeometry, Result};
 use crate::topology::proto_topology::p3::BrepGlue;
 use crate::topology::{EdgeId, VertexId};
 use crate::Kernel;
@@ -175,6 +175,58 @@ impl BrepGlue<FilletObject> for InsertionGeometry<'_> {
 }
 
 impl crate::intersect::curve_class::p6::MergeIntervalBrep<FilletObject> for InsertionGeometry<'_> {
+    fn record_face_imprint(
+        &mut self,
+        input: Option<FilletObject>,
+        result: FilletObject,
+    ) -> Result<()> {
+        use crate::geom::a_object::notify_constructed;
+        use crate::geom::object::ConstructionHistory;
+
+        let Some(FilletObject::Curve(FilletBody::Pseudo, original)) = input else {
+            return Ok(());
+        };
+        let Some((InsertionBody::Target, EntityRef::Edge(result))) = Self::topology(result) else {
+            return Ok(());
+        };
+        let (Some(keys), Some(notifications)) = (&self.topology_keys, &mut self.notifications) else {
+            return Ok(());
+        };
+        let source = (keys.key_of(InsertionBody::Pseudo))(EntityRef::Edge(original));
+        let output = (keys.key_of(InsertionBody::Target))(EntityRef::Edge(result));
+        notify_constructed(
+            notifications.attributes,
+            source,
+            output,
+            ConstructionHistory::Modified,
+        )?;
+
+        let original_brep = self.pseudo.brep();
+        let Some(original_curve) = original_brep.edge(original)?.curve.as_ref() else {
+            return Ok(());
+        };
+        let original_interval = original_curve.natural_interval();
+        let result_interval = self.target.edge(result)?.interval;
+        let (first, last) = crate::topology::edge::start_end_vertices(original_brep, original)?;
+        let (start, end) = crate::topology::edge::start_end_vertices(self.target, result)?;
+
+        if first == last || start == end {
+            return Ok(());
+        }
+        for (matches, original, result) in [
+            (original_interval.min() == result_interval.min(), first, start),
+            (original_interval.max() == result_interval.max(), last, end),
+        ] {
+            let (true, Some(original), Some(result)) = (matches, original, result) else {
+                continue;
+            };
+            let source = (keys.key_of(InsertionBody::Pseudo))(EntityRef::Vertex(original));
+            let result = (keys.key_of(InsertionBody::Target))(EntityRef::Vertex(result));
+            notify_constructed(notifications.attributes, source, result, ConstructionHistory::Modified)?;
+        }
+        Ok(())
+    }
+
     fn merge_context(
         &mut self,
         _object: FilletObject,

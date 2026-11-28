@@ -1353,6 +1353,28 @@ pub(crate) fn make_face_with_curves_transfer(
     env: &mut ed::NotifyEnv<'_>,
     out: &mut NewFace,
 ) -> Result<()> {
+    make_face_with_curves_transfer_with_owners(
+        k, b, region, input, transfer, uv_domain, orientation, crv_on_surf, this_face,
+        env, out, &mut Vec::new(),
+    )
+}
+
+/// Retains the actual curve owners while transferring the original face surface.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_face_with_curves_transfer_with_owners(
+    k: &mut Kernel,
+    b: &mut Brep,
+    region: Option<RegionId>,
+    input: FaceCurvesInput,
+    transfer: &mut p6::FaceSurfaceTransfer,
+    uv_domain: &Extent2d,
+    orientation: OrientType,
+    crv_on_surf: Option<bool>,
+    this_face: &dyn Fn(FaceId) -> ObjectRef,
+    env: &mut ed::NotifyEnv<'_>,
+    out: &mut NewFace,
+    curve_owners: &mut Vec<Option<EdgeId>>,
+) -> Result<()> {
     make_face_with_curves_transfer_impl(
         k,
         b,
@@ -1364,7 +1386,7 @@ pub(crate) fn make_face_with_curves_transfer(
         crv_on_surf,
         this_face,
         &[],
-        &mut Vec::new(),
+        curve_owners,
         &mut ed::NotifyState::from_env(env),
         out,
         false,

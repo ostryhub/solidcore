@@ -420,6 +420,27 @@ pub(super) fn join_two_fillet_verts_by_curves_resolved<'s>(
     curve_orients: &mut Vec<OrientType>,
     resolve: &impl Fn(FilletSolverId, &'static str) -> Result<&'s FilletSolver>,
 ) -> Result<bool> {
+    join_two_fillet_verts_by_curves_with_origins(
+        k, fb, g, start_fv, end_fv, side_eus, uv_tol, curves_3d, uv_curves,
+        curve_orients, None, resolve,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn join_two_fillet_verts_by_curves_with_origins<'s>(
+    k: &Kernel,
+    fb: &FilletBrep,
+    g: FilletGeomId,
+    start_fv: Option<VertexId>,
+    end_fv: Option<VertexId>,
+    side_eus: &[EdgeuseId],
+    uv_tol: f64,
+    curves_3d: &mut Vec<Option<Curve>>,
+    uv_curves: &mut Vec<Option<Curve>>,
+    curve_orients: &mut Vec<OrientType>,
+    mut origins: Option<&mut Vec<Option<EdgeId>>>,
+    resolve: &impl Fn(FilletSolverId, &'static str) -> Result<&'s FilletSolver>,
+) -> Result<bool> {
     let nul = || SolidError::null_pointer(OP_JOIN);
 
     // locals
@@ -532,6 +553,9 @@ pub(super) fn join_two_fillet_verts_by_curves_resolved<'s>(
             curves_3d.push(curve.cloned());
             uv_curves.push(side_uv_curve.cloned());
             curve_orients.push(orient);
+            if let Some(origins) = origins.as_deref_mut() {
+                origins.push(Some(curr_edge));
+            }
             copy_side_eus.remove(ii);
             curr_fv = next_fv;
             made_connection = true;

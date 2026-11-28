@@ -111,7 +111,7 @@ use crate::surface::plane::Plane;
 use crate::surface::surface::p1::map_to_2d_dir;
 use crate::surface::surface::{Surface, SurfaceKind};
 use crate::topology::brep::p7::{
-    make_face_with_curves, make_face_with_curves_transfer, FaceCurvesInput, NewFace,
+    make_face_with_curves, make_face_with_curves_transfer_with_owners, FaceCurvesInput, NewFace,
 };
 use crate::topology::brep_cache::CacheObject;
 use crate::topology::edge;
@@ -124,7 +124,7 @@ use super::p1::{
     cleanup_noise, join_verts_by_capping, CornerLookup, CurveObjectHandle, FilStatus, FilletBrep,
     FilletCornerType, FilletEdgeType, FilletGeomId, FilletGeomType, FilletSolverId,
 };
-use super::p6::join_two_fillet_verts_by_curves_resolved;
+use super::p6::join_two_fillet_verts_by_curves_with_origins;
 
 /// The indexed value API retains its historical copied-surface behavior. The live
 /// retained-solver API transfers the original surface into its actual managed face.
@@ -379,6 +379,34 @@ struct CurveLists {
     curves_3d: Vec<Option<Curve>>,
     uv_curves: Vec<Option<Curve>>,
     orients: Vec<OrientType>,
+    origins: Option<Vec<Option<EdgeId>>>,
+}
+
+impl CurveLists {
+    fn remember_origin(&mut self, edge: EdgeId) {
+        if let Some(origins) = &mut self.origins {
+            origins.push(Some(edge));
+        }
+    }
+
+    fn append(&mut self, other: &mut Self) {
+        self.curves_3d.append(&mut other.curves_3d);
+        self.uv_curves.append(&mut other.uv_curves);
+        self.orients.append(&mut other.orients);
+        if let Some(origins) = &mut self.origins {
+            if let Some(other) = &mut other.origins {
+                origins.append(other);
+            } else {
+                origins.resize(self.curves_3d.len(), None);
+            }
+        }
+    }
+}
+
+/// The target topology that supplies a native retained-surface blend.
+pub(crate) struct BlendBoundaryHistory<'a> {
+    pub(crate) target: &'a Brep,
+    pub(crate) source_edge: EdgeId,
 }
 
 /// Native lifetime of a face marker during geometry insertion.
@@ -1908,6 +1936,101 @@ impl FilletBrep {
         self.rail_index_of_vertexuse(g, fvu_to_use)
     }
 
+    fn record_constructed_blend_boundaries(
+        &self,
+        history: BlendBoundaryHistory<'_>,
+        result: &Brep,
+        origins: Vec<Option<EdgeId>>,
+        output: Vec<Option<EdgeId>>,
+        env: &mut edge::NotifyEnv<'_>,
+    ) -> Result<()> {
+        use std::collections::{BTreeMap, BTreeSet};
+        use crate::geom::a_object::notify_constructed_inputs;
+        use crate::geom::object::GenerationRole;
+        use crate::topology::brep::p3::topology_ref;
+
+        let Some(serial) = history.target.notify_serial() else {
+            return Ok(());
+        };
+        let Some(pseudo_serial) = self.brep().notify_serial() else {
+            return Ok(());
+        };
+        let original = topology_ref(serial, EntityRef::Edge(history.source_edge));
+        let mut corners: BTreeMap<VertexId, (Option<VertexId>, BTreeSet<EdgeId>)> = BTreeMap::new();
+        for (origin, target) in origins.into_iter().zip(output) {
+            let (Some(origin), Some(target)) = (origin, target) else {
+                continue;
+            };
+            let Some(target_edge) = result.edges().get(target) else {
+                continue;
+            };
+            let Some(face) = self.fillet_edge(origin)?.original_face() else {
+                continue;
+            };
+            if history.target.faces().get(face).is_none() {
+                continue;
+            }
+            let support = topology_ref(serial, EntityRef::Face(face));
+            let parents = [Some(original), Some(support)];
+            notify_constructed_inputs(
+                env.attributes,
+                &parents,
+                (env.key_of)(EntityRef::Edge(target)),
+                GenerationRole::Blend,
+            )?;
+            notify_constructed_inputs(
+                env.attributes,
+                &parents,
+                topology_ref(pseudo_serial, EntityRef::Edge(origin)),
+                GenerationRole::Blend,
+            )?;
+
+            let Some(original_curve) = self.brep().edge(origin)?.curve.as_ref() else {
+                continue;
+            };
+            // The pseudo edge's raw interval can precede trimming; its curve owns
+            // the actual domain used to make this boundary.
+            let interval = original_curve.natural_interval();
+            if interval != target_edge.interval {
+                continue;
+            }
+            let (first, last) = edge::start_end_vertices(self.brep(), origin)?;
+            let (start, end) = edge::start_end_vertices(result, target)?;
+            if first == last || start == end {
+                continue;
+            }
+            for (pseudo_vertex, output_vertex) in [first, last].into_iter().zip([start, end]) {
+                let (Some(pseudo_vertex), Some(output_vertex)) = (pseudo_vertex, output_vertex) else {
+                    continue;
+                };
+                let (known, origins) = corners.entry(output_vertex)
+                    .or_insert_with(|| (Some(pseudo_vertex), BTreeSet::new()));
+                if *known != Some(pseudo_vertex) {
+                    *known = None;
+                }
+                origins.insert(origin);
+            }
+        }
+        for (corner, (pseudo_vertex, origins)) in corners {
+            let Some(pseudo_vertex) = pseudo_vertex else {
+                continue;
+            };
+            if origins.len() != 2 {
+                continue;
+            }
+            let sources: Vec<_> = origins.into_iter()
+                .map(|edge| Some(topology_ref(pseudo_serial, EntityRef::Edge(edge))))
+                .collect();
+            for target in [
+                topology_ref(pseudo_serial, EntityRef::Vertex(pseudo_vertex)),
+                (env.key_of)(EntityRef::Vertex(corner)),
+            ] {
+                notify_constructed_inputs(env.attributes, &sources, target, GenerationRole::Corner)?;
+            }
+        }
+        Ok(())
+    }
+
     /// `SmFilletGeom::MakeFaceBrep`: makes the face of geometry `g` in `brep` (the
     /// fillet B-rep) on its fillet surface, bounded by the min-v rail(s), the side
     /// curves to the max-v rail(s), those reversed and the side curves back (gaps
@@ -1938,6 +2061,7 @@ impl FilletBrep {
             brep,
             env,
             FaceSurfaceBackend::IndexedValue,
+            None,
         )
     }
 
@@ -1954,6 +2078,20 @@ impl FilletBrep {
         brep: &mut Brep,
         env: &mut edge::NotifyEnv<'_>,
     ) -> Result<()> {
+        self.make_face_brep_with_solver_and_history(k, g, solver_id, solver, brep, env, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn make_face_brep_with_solver_and_history(
+        &mut self,
+        k: &mut Kernel,
+        g: FilletGeomId,
+        solver_id: FilletSolverId,
+        solver: &FilletSolver,
+        brep: &mut Brep,
+        env: &mut edge::NotifyEnv<'_>,
+        history: Option<BlendBoundaryHistory<'_>>,
+    ) -> Result<()> {
         self.make_face_brep_resolved(
             k,
             g,
@@ -1967,6 +2105,7 @@ impl FilletBrep {
             brep,
             env,
             FaceSurfaceBackend::RetainedTransfer,
+            history,
         )
     }
 
@@ -1979,6 +2118,7 @@ impl FilletBrep {
         brep: &mut Brep,
         env: &mut edge::NotifyEnv<'_>,
         surface_backend: FaceSurfaceBackend,
+        history: Option<BlendBoundaryHistory<'_>>,
     ) -> Result<()> {
         let nul = || SolidError::null_pointer(OP_FACE);
 
@@ -2046,8 +2186,12 @@ impl FilletBrep {
             Ok(eu1::uv_trim_curve(fb.brep(), eu)?.0.cloned())
         };
 
-        let mut lists1 = CurveLists::default();
-        let mut lists2 = CurveLists::default();
+        let track_origins = || CurveLists {
+            origins: history.as_ref().map(|_| Vec::new()),
+            ..Default::default()
+        };
+        let mut lists1 = track_origins();
+        let mut lists2 = track_origins();
 
         // First the start rail:
         let rail0 = rails
@@ -2068,6 +2212,7 @@ impl FilletBrep {
         };
 
         lists1.curves_3d.push(Some(rail_curve(self, rail0)?));
+        lists1.remember_origin(rail0);
         lists1.uv_curves.push(uv_curve0);
         lists1.orients.push(OrientType::Same);
 
@@ -2087,6 +2232,7 @@ impl FilletBrep {
         for (ii, &other_rail) in other_rails.iter().enumerate() {
             prim = primary_edgeuse(self.brep(), other_rail)?.ok_or_else(nul)?;
             lists1.curves_3d.push(Some(rail_curve(self, other_rail)?));
+            lists1.remember_origin(other_rail);
             lists1.uv_curves.push(eu_uv_curve(self, prim)?);
             lists1.orients.push(OrientType::Same);
 
@@ -2115,6 +2261,7 @@ impl FilletBrep {
         for (ii, &other_rail) in other_rails1.iter().enumerate().rev() {
             prim = primary_edgeuse(self.brep(), other_rail)?.ok_or_else(nul)?;
             lists2.curves_3d.push(Some(rail_curve(self, other_rail)?));
+            lists2.remember_origin(other_rail);
             lists2.uv_curves.push(eu_uv_curve(self, prim)?);
             lists2.orients.push(OrientType::Opposite);
 
@@ -2128,6 +2275,7 @@ impl FilletBrep {
         // Finally load the MaxV rail into OrderedEdge List2.
         prim = primary_edgeuse(self.brep(), rail1)?.ok_or_else(nul)?;
         lists2.curves_3d.push(Some(rail_curve(self, rail1)?));
+        lists2.remember_origin(rail1);
         lists2.uv_curves.push(eu_uv_curve(self, prim)?);
         lists2.orients.push(OrientType::Opposite);
 
@@ -2137,7 +2285,7 @@ impl FilletBrep {
         }
 
         // Add a sequence of m_vSideEUs->Curves to traverse from pEndFV0 to pEndFV1
-        let made_connection = join_two_fillet_verts_by_curves_resolved(
+        let made_connection = join_two_fillet_verts_by_curves_with_origins(
             k,
             self,
             g,
@@ -2148,6 +2296,7 @@ impl FilletBrep {
             &mut lists1.curves_3d,
             &mut lists1.uv_curves,
             &mut lists1.orients,
+            lists1.origins.as_mut(),
             resolve,
         )?;
 
@@ -2168,18 +2317,14 @@ impl FilletBrep {
                 ],
                 &mut caps,
             )?;
-            lists1.curves_3d.append(&mut caps.curves_3d);
-            lists1.uv_curves.append(&mut caps.uv_curves);
-            lists1.orients.append(&mut caps.orients);
+            lists1.append(&mut caps);
         }
 
         // Add MaxV rail sequence
-        lists1.curves_3d.append(&mut lists2.curves_3d);
-        lists1.uv_curves.append(&mut lists2.uv_curves);
-        lists1.orients.append(&mut lists2.orients);
+        lists1.append(&mut lists2);
 
         // Add in m_vSideEUs Edge sequence to traverse from pStartFV1 to pStartFV0
-        let made_connection = join_two_fillet_verts_by_curves_resolved(
+        let made_connection = join_two_fillet_verts_by_curves_with_origins(
             k,
             self,
             g,
@@ -2190,6 +2335,7 @@ impl FilletBrep {
             &mut lists1.curves_3d,
             &mut lists1.uv_curves,
             &mut lists1.orients,
+            lists1.origins.as_mut(),
             resolve,
         )?;
 
@@ -2209,11 +2355,13 @@ impl FilletBrep {
                 ],
                 &mut caps,
             )?;
-            lists1.curves_3d.append(&mut caps.curves_3d);
-            lists1.uv_curves.append(&mut caps.uv_curves);
-            lists1.orients.append(&mut caps.orients);
+            lists1.append(&mut caps);
         }
 
+        // The optional receipts must stay aligned while degenerate curves are removed.
+        if lists1.origins.as_ref().is_some_and(|origins| origins.len() != lists1.curves_3d.len()) {
+            lists1.origins = None;
+        }
         // remove any degenerate curves added to the curve sequence
         for m in (0..lists1.curves_3d.len()).rev() {
             let degenerate = lists1
@@ -2226,6 +2374,9 @@ impl FilletBrep {
                 lists1.curves_3d.remove(m);
                 lists1.uv_curves.remove(m);
                 lists1.orients.remove(m);
+                if let Some(origins) = &mut lists1.origins {
+                    origins.remove(m);
+                }
             }
         }
 
@@ -2321,7 +2472,8 @@ impl FilletBrep {
                 ));
             };
             let mut transfer = crate::topology::brep::p6::FaceSurfaceTransfer::new(*surface);
-            let status = make_face_with_curves_transfer(
+            let mut curve_owners = Vec::new();
+            let status = make_face_with_curves_transfer_with_owners(
                 k,
                 brep,
                 region,
@@ -2333,6 +2485,7 @@ impl FilletBrep {
                 &face_ref,
                 env,
                 &mut NewFace::default(),
+                &mut curve_owners,
             );
             let installed = transfer.installed_face();
             let location = match transfer.into_location()? {
@@ -2350,6 +2503,9 @@ impl FilletBrep {
             // Preserve the actual storage location even when construction failed.
             self.geom_mut(g)?.fillet_surface = Some(location);
             status?;
+            if let (Some(history), Some(origins)) = (history, lists1.origins) {
+                self.record_constructed_blend_boundaries(history, brep, origins, curve_owners, env)?;
+            }
         } else {
             use crate::topology::trimming_tools::{
                 trim_surface_with_model_space_curves_transfer, TrimCurvesInput,
