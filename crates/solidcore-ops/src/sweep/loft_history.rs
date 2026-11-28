@@ -19,7 +19,7 @@ impl LoftSectionEdge<'_> {
         target: solidcore::EntityRef,
         role: solidcore::geom::object::GenerationRole,
     ) -> solidcore::Result<()> {
-        use solidcore::{geom::object::GenerationRole, EntityRef};
+        use solidcore::{EntityRef, geom::object::GenerationRole};
         let stages = [self.displaced.then_some(GenerationRole::Offset), Some(role)];
         crate::provenance::record_generated_path(
             result,
@@ -70,5 +70,153 @@ pub(super) fn circular_loft_sources<'a>(
             edge,
             displaced: !preserved,
         })
+    }))
+}
+
+/// Identifies the two actual line boundaries of each straight native offset.
+pub(super) fn planar_loft_sources<'a>(
+    kernel: &solidcore::Kernel,
+    profile: &[KCurve],
+    ring: &[KCurve],
+    source: &[Option<(&'a Body, solidcore::EdgeId)>],
+    offset: f64,
+) -> solidcore::Result<Option<Vec<Option<LoftSectionEdge<'a>>>>> {
+    const TOLERANCE: f64 = 1e-7;
+    if profile.len() < 3
+        || ring.len() != 2 * profile.len()
+        || source.len() != profile.len()
+        || offset.abs() <= 4.0 * TOLERANCE
+        || !profile
+            .iter()
+            .all(|curve| matches!(curve.kind(), CurveKind::Line(_)))
+    {
+        return Ok(None);
+    }
+    let original = profile
+        .iter()
+        .map(|curve| curve.ends(kernel))
+        .collect::<solidcore::Result<Vec<_>>>()?;
+    if !original.iter().enumerate().all(|(index, edge)| {
+        edge.end
+            .distance(original[(index + 1) % original.len()].start)
+            <= TOLERANCE
+    }) {
+        return Ok(None);
+    }
+    let first = original[0].end - original[0].start;
+    let second = original[1].end - original[1].start;
+    let normal = first.cross(second);
+    let length = normal.length();
+    if length <= TOLERANCE {
+        return Ok(None);
+    }
+    let normal = normal / length;
+    for edge in &original {
+        kernel.check_cancelled("loft_planar_offset_history")?;
+        let delta = edge.end - edge.start;
+        let length = delta.length();
+        if length <= TOLERANCE {
+            return Ok(None);
+        }
+        let outward = (delta / length).cross(normal);
+        if original.iter().any(|candidate| {
+            let relative = candidate.start - edge.start;
+            relative.dot(normal).abs() > TOLERANCE || relative.dot(outward) > TOLERANCE
+        }) {
+            return Ok(None);
+        }
+    }
+    let mut sources = Vec::with_capacity(ring.len());
+    let mut found = vec![[false; 2]; profile.len()];
+    for curve in ring {
+        kernel.check_cancelled("loft_planar_offset_history")?;
+        if !is_straight_loft_boundary(kernel, curve, TOLERANCE)? {
+            return Ok(None);
+        }
+        let boundary = curve.ends(kernel)?;
+        let mut claim = None;
+        for (index, edge) in original.iter().enumerate() {
+            let delta = edge.end - edge.start;
+            let length = delta.length();
+            let direction = delta / length;
+            let expected_offset = direction.cross(normal) * offset;
+            let a = boundary.start - edge.start;
+            let b = boundary.end - edge.start;
+            let a_along = a.dot(direction);
+            let b_along = b.dot(direction);
+            let a_across = a - direction * a_along;
+            let b_across = b - direction * b_along;
+            let copied = (boundary.start.distance(edge.start) <= TOLERANCE
+                && boundary.end.distance(edge.end) <= TOLERANCE)
+                || (boundary.start.distance(edge.end) <= TOLERANCE
+                    && boundary.end.distance(edge.start) <= TOLERANCE);
+            let overlap = length.min(a_along.max(b_along)) - 0.0f64.max(a_along.min(b_along));
+            let displaced = (a_across - expected_offset).length() <= TOLERANCE
+                && (b_across - expected_offset).length() <= TOLERANCE
+                && overlap > TOLERANCE;
+            if copied || displaced {
+                if claim.replace((index, displaced)).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        let Some((index, displaced)) = claim else {
+            return Ok(None);
+        };
+        let seen = &mut found[index][usize::from(displaced)];
+        if std::mem::replace(seen, true) {
+            return Ok(None);
+        }
+        let Some((body, edge)) = source[index] else {
+            return Ok(None);
+        };
+        sources.push(Some(LoftSectionEdge {
+            body,
+            edge,
+            displaced,
+        }));
+    }
+    if found.iter().all(|kinds| *kinds == [true; 2]) {
+        Ok(Some(sources))
+    } else {
+        Ok(None)
+    }
+}
+
+// The offset fitter emits a B-spline even for a straight source. Positive
+// weights and the ordered collinear control polygon certify the entire span.
+fn is_straight_loft_boundary(
+    kernel: &solidcore::Kernel,
+    curve: &KCurve,
+    tolerance: f64,
+) -> solidcore::Result<bool> {
+    let spline = match curve.kind() {
+        CurveKind::Line(_) => return Ok(true),
+        CurveKind::BSpline(spline) => spline,
+        _ => return Ok(false),
+    };
+    let bounds = curve.ends(kernel)?;
+    let delta = bounds.end - bounds.start;
+    let length = delta.length();
+    if length <= tolerance {
+        return Ok(false);
+    }
+    let direction = delta / length;
+    let (points, weights) = spline.control_polygon()?;
+    if points.len() < 2
+        || !weights
+            .iter()
+            .all(|weight| weight.is_finite() && *weight > 0.0)
+    {
+        return Ok(false);
+    }
+    let mut prior = -tolerance;
+    Ok(points.into_iter().all(|point| {
+        let delta = point - bounds.start;
+        let position = delta.dot(direction);
+        let is_bounded = position >= prior - tolerance && position <= length + tolerance;
+        let is_collinear = (delta - direction * position).length() <= tolerance;
+        prior = position;
+        is_bounded && is_collinear
     }))
 }

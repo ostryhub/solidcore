@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::curve::composite_curve::CompositeCurve;
+use crate::curve::curve::CurveKind;
 use crate::error::Result;
 use crate::geom::object::GenerationRole;
-use crate::nurbs::b_spline_curve::p1::BSplineCurve;
 use crate::nurbs::b_spline_surface::p1::{BSplineSurface, SurfParamType};
 use crate::nurbs::crv_tool::p2::EntryKnots;
-use crate::topology::{brep::p8::FaceInRegion, Brep, EdgeId, FaceId};
+use crate::topology::{Brep, EdgeId, FaceId, brep::p8::FaceInRegion};
 
 /// Receipt from the generated face domain to the actual ordered input curves.
 pub struct SkinPatchSource {
@@ -85,34 +86,45 @@ struct SectionPartition<'a> {
     curves: &'a [usize],
 }
 
+/// The join keeps a distinct native knot at every boundary between component spans.
+pub(super) fn has_single_span_segments(composite: &CompositeCurve, owners: usize) -> bool {
+    let segments = composite.segments();
+    segments.len() == owners
+        && (owners == 1
+            || segments.iter().all(|segment| {
+                let knots = match segment.curve.kind() {
+                    CurveKind::Line(line) => {
+                        line.base_with_nurb().and_then(|curve| curve.knots(None))
+                    }
+                    CurveKind::BSpline(curve) => curve.knots(None),
+                    _ => return false,
+                };
+                knots.is_ok_and(|(positions, _)| positions.len() == 2)
+            }))
+}
+
 impl<'a> SkinPatchProjection<'a> {
-    // Each input curve contributes one linear span. Use the original knot
-    // arrays actually edited by compatibility before it inserts extra knots.
+    // Each witnessed input contributes one native span. Use the original
+    // knot arrays actually edited by compatibility before it inserts extra knots.
     pub(super) fn from_sections(
         surface: &BSplineSurface,
-        curves: &[BSplineCurve],
         section_curves: Vec<&'a [usize]>,
         compatibility: &[EntryKnots],
     ) -> Option<Self> {
-        if curves.len() != section_curves.len() || compatibility.len() != section_curves.len() {
+        if compatibility.len() != section_curves.len() {
             return None;
         }
         let (surface_knots, _) = surface.knots(SurfParamType::V, None).ok()?;
         let whole = [*surface_knots.first()?, *surface_knots.last()?];
-        let is_piecewise_linear = surface.degree(SurfParamType::V) == 1;
-        let sections = curves
-            .iter()
-            .zip(section_curves)
+        let sections = section_curves
+            .into_iter()
             .zip(compatibility)
-            .map(|((curve, sources), entry)| {
+            .map(|(sources, entry)| {
                 if sources.len() == 1 {
                     return Some(SectionPartition {
                         breaks: whole.to_vec(),
                         curves: sources,
                     });
-                }
-                if !is_piecewise_linear || curve.degree().ok()? != 1 {
-                    return None;
                 }
                 let mut breaks = entry.knots.clone();
                 breaks.dedup();

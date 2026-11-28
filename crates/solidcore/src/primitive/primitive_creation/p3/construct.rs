@@ -33,7 +33,7 @@
 use super::{
     access::{face_composites_with_owners, surface_faces_with_natural_edges},
     geometry::{prepare_curve_sweep, GeometryHandle, PreparedCurveSweep},
-    skin_history::{SkinHistory, SkinPatchProjection},
+    skin_history::{SkinHistory, SkinPatchProjection, has_single_span_segments},
     PrimitiveAccess,
 };
 use crate::curve::composite_curve::CompositeCurve;
@@ -255,16 +255,9 @@ impl PrimitiveCreation {
                 Side::Left,
                 Side::Left,
             )?;
-            let composites = if let Some(history) = &history {
-                let mut ordered = Vec::new();
-                let composites = face_composites_with_owners(a, face, Some(&mut ordered))?;
-                section_uses.extend(ordered.into_iter().map(|edges| {
-                    edges
-                        .into_iter()
-                        .map(|edge| history.source_curves.get(&edge).copied().flatten())
-                        .collect::<Option<Vec<_>>>()
-                }));
-                composites
+            let mut ordered = Vec::new();
+            let composites = if history.is_some() {
+                face_composites_with_owners(a, face, Some(&mut ordered))?
             } else {
                 a.face_composites(face)?
             };
@@ -277,6 +270,16 @@ impl PrimitiveCreation {
                 ));
             }
             for (j, mut composite) in composites.into_iter().enumerate() {
+                if let Some(history) = &history {
+                    let uses = ordered.get(j).and_then(|edges| {
+                        if !has_single_span_segments(&composite, edges.len()) {
+                            return None;
+                        }
+                        edges.iter().map(|edge| history.source_curves.get(edge).copied().flatten())
+                            .collect::<Option<Vec<_>>>()
+                    });
+                    section_uses.push(uses);
+                }
                 skin_curves.push(composite.make_composite_nurb()?);
                 layers.push(j);
             }
@@ -312,7 +315,7 @@ impl PrimitiveCreation {
                     .map(|(section, _)| section.as_deref())
                     .collect::<Option<Vec<_>>>();
                 sources.and_then(|sources| {
-                    SkinPatchProjection::from_sections(&surface, &curves, sources, &compatibility)
+                    SkinPatchProjection::from_sections(&surface, sources, &compatibility)
                 })
             } else {
                 None

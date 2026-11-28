@@ -20,7 +20,7 @@
 mod loft_history;
 mod open_curve_history;
 
-use self::loft_history::{circular_loft_sources, LoftSectionEdge};
+use self::loft_history::{circular_loft_sources, planar_loft_sources, LoftSectionEdge};
 
 use std::f64::consts::PI;
 
@@ -1342,8 +1342,16 @@ pub fn loft_with_ordered_source_history(
                 let made = parsed!(parse(k, section));
                 let offset = loft_offset_ring(k, &made.curves, wall)?;
                 if sources_are_aligned {
+                    let source_edges = &section_edges[start..start + section.len()];
                     let sources = match made.curves.as_slice() {
-                        [profile] => circular_loft_sources(profile, &offset, section_edges.get(start).copied().flatten()),
+                        [profile] => circular_loft_sources(profile, &offset, source_edges[0]).map(Vec::from),
+                        profile if !wall.rounded => {
+                            match planar_loft_sources(k, profile, &offset, source_edges, wall.offset) {
+                                Ok(sources) => sources,
+                                Err(error @ SolidError::Cancelled { .. }) => return Err(error),
+                                Err(_) => None,
+                            }
+                        }
                         _ => None,
                     };
                     if let Some(sources) = sources {
