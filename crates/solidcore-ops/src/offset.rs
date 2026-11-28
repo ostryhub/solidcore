@@ -454,6 +454,23 @@ pub fn offset_body_with_join(
     distance: f64,
     extend_convex_edges: bool,
 ) -> Result<Body> {
+    offset_body_with_history(body, distance, extend_convex_edges).map(|result| result.body)
+}
+
+/// The actual offset body and its certified topology relation, when available.
+pub struct OffsetBodyHistory {
+    /// The native geometry of the finished offset.
+    pub body: Body,
+    /// The native topology admits a complete one-to-one incidence mapping.
+    pub topology_bijection: bool,
+}
+
+/// Offsets the body while returning the native planar topology certificate.
+pub fn offset_body_with_history(
+    body: &Body,
+    distance: f64,
+    extend_convex_edges: bool,
+) -> Result<OffsetBodyHistory> {
     use crate::session::{copy_operand, require_finished, run_on, seed_command};
     use solidcore::offset::offset_executive::p2::{OffsetOptions, offset_brep_simple};
 
@@ -469,10 +486,12 @@ pub fn offset_body_with_join(
         }
         seed_command(kernel);
         let mut source = copy_operand(kernel, body)?;
-        Ok(Ok(Body::new(offset_brep_simple(
-            kernel,
-            &mut source,
-            options,
-        )?)))
+        let mut result = offset_brep_simple(kernel, &mut source, options)?;
+        let topology_bijection = if result.attribute_store().has_operation_history() {
+            crate::provenance::record_offset_topology(&body.lock(), &mut result, extend_convex_edges)?
+        } else {
+            false
+        };
+        Ok(Ok(OffsetBodyHistory { body: Body::new(result), topology_bijection }))
     })?
 }

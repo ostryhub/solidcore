@@ -1,5 +1,8 @@
 //! Immediate construction evidence carried by one keyed application attribute.
 
+mod surface_edit_topology;
+pub(crate) use surface_edit_topology::record_offset_topology;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -467,6 +470,31 @@ pub(crate) fn record_generated_contribution(
 }
 
 impl Body {
+    /// Certifies the retained incidences of a result with exact displaced planar face owners.
+    /// Both bodies must belong to the same modelling command.
+    pub fn certify_planar_topology_from(&self, source: &Body) -> crate::Result<bool> {
+        use crate::session::{require_finished, run_on};
+
+        if core::ptr::eq(self, source) {
+            return Ok(false);
+        }
+        let operation = "planar_topology_history";
+        run_on(operation, &[("source", source), ("result", self)], |_| {
+            for body in [source, self] {
+                if let Err(error) = require_finished(body, operation) {
+                    return Ok(Err(error));
+                }
+            }
+            let mut result = self.lock();
+            if !result.attribute_store().has_operation_history() {
+                return Ok(Ok(false));
+            }
+            let original = source.lock();
+            let certified = surface_edit_topology::record_planar_topology_bijection(&original, &mut result)?;
+            Ok(Ok(certified))
+        })?
+    }
+
     /// Adds the selected limit to the unique native last-cap witness of a stopped sweep.
     pub fn register_sweep_limit(&self, limit: &Body, limit_face_index: usize) -> Result<()> {
         let Some(limit_order) = limit.inspection_order()? else {
