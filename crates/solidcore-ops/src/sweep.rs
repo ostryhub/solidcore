@@ -1207,6 +1207,56 @@ pub fn loft_with_source_history(
     loft_with_ordered_source_history(sections, degree, cap, wall, sources, &edges)
 }
 
+// The skin receipt identifies a specific natural rim and its ordered section edge.
+// Validate the unchanged section endpoints as a unique pairing within that receipt.
+fn record_loft_rim_endpoints(
+    source: &Brep,
+    source_edge: solidcore::EdgeId,
+    result: &mut Brep,
+    result_edge: solidcore::EdgeId,
+    role: solidcore::geom::object::GenerationRole,
+) -> solidcore::Result<()> {
+    use solidcore::EntityRef;
+    use solidcore::topology::{edge, vertex};
+
+    let [Some(source_first), Some(source_last)] = edge::vertices(source, source_edge, None)?[..] else {
+        return Ok(());
+    };
+    let [Some(result_first), Some(result_last)] = edge::vertices(result, result_edge, None)?[..] else {
+        return Ok(());
+    };
+    if source_first == source_last || result_first == result_last {
+        return Ok(());
+    }
+    let matches = |from, to| -> solidcore::Result<bool> {
+        let start = vertex::point(source, from)?;
+        let end = vertex::point(result, to)?;
+        let tolerance = vertex::tolerance(source, from)? + vertex::tolerance(result, to)?;
+        Ok(start.distance(end) <= tolerance)
+    };
+    let checks = (
+        matches(source_first, result_first)?,
+        matches(source_first, result_last)?,
+        matches(source_last, result_first)?,
+        matches(source_last, result_last)?,
+    );
+    let pairing = match checks {
+        (true, false, false, true) => [(source_first, result_first), (source_last, result_last)],
+        (false, true, true, false) => [(source_first, result_last), (source_last, result_first)],
+        _ => return Ok(()),
+    };
+    for (from, to) in pairing {
+        crate::provenance::record_generated_contribution(
+            result,
+            source,
+            EntityRef::Vertex(from),
+            EntityRef::Vertex(to),
+            role,
+        )?;
+    }
+    Ok(())
+}
+
 /// Carries native cap and certified ordered input-edge correspondence through skinning.
 pub fn loft_with_ordered_source_history(
     sections: &[Vec<Curve>],
@@ -1285,6 +1335,7 @@ pub fn loft_with_ordered_source_history(
                             EntityRef::Edge(target),
                             rim.role,
                         )?;
+                        record_loft_rim_endpoints(&source, edge, brep, target, rim.role)?;
                     }
                 }
             }
