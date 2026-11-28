@@ -15,7 +15,7 @@ use crate::error::{Result, SolidError};
 use crate::geom::certified::{distance, unit};
 use crate::geom::vector3d::{Point3, Vec3};
 use crate::kernel::Kernel;
-use crate::sweep::api_brep::create_rotational_sweep;
+use crate::sweep::api_brep::{create_rotational_sweep_with_history, LinearSweepHistory};
 use crate::topology::brep::p1::{
     create_parallel_projection_curves, ParallelProjectionCurves, ParallelProjectionOptions,
 };
@@ -51,13 +51,13 @@ pub fn segment_apart(start: Point3, end: Point3, apart: f64) -> Result<Line> {
     Line::create_line_segment(3, start, end, None)
 }
 
-/// [`create_rotational_sweep`] about the axis through `base_pt` along `axis` (any
+/// [`create_rotational_sweep_with_history`] about the axis through `base_pt` along `axis` (any
 /// length), made unit here.
 ///
 /// # Errors
 ///
 /// `InvalidInput` ([`OP`]) for an axis not finite or not longer than `1e-12`; those of
-/// [`create_rotational_sweep`].
+/// [`create_rotational_sweep_with_history`].
 pub fn revolve(
     k: &mut Kernel,
     curves: &[Option<&Curve>],
@@ -66,8 +66,21 @@ pub fn revolve(
     angle_deg: f64,
     cap_ends: bool,
 ) -> Result<Brep> {
+    revolve_with_history(k, curves, base_pt, axis, angle_deg, cap_ends, None)
+}
+
+/// Revolves curves using the same construction with optional native source occurrences.
+pub fn revolve_with_history(
+    k: &mut Kernel,
+    curves: &[Option<&Curve>],
+    base_pt: Point3,
+    axis: Vec3,
+    angle_deg: f64,
+    cap_ends: bool,
+    history: Option<LinearSweepHistory<'_>>,
+) -> Result<Brep> {
     let axis = direction(axis, "an axis not finite or not longer than 1e-12")?;
-    create_rotational_sweep(k, curves, base_pt, axis, angle_deg, cap_ends)
+    create_rotational_sweep_with_history(k, curves, base_pt, axis, angle_deg, cap_ends, history)
 }
 
 /// [`create_parallel_projection_curves`] along `direction` (any length), made unit here.

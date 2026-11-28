@@ -246,13 +246,26 @@ pub fn create_rotational_sweep(
     angle_deg: f64,
     cap_ends: bool,
 ) -> Result<Brep> {
+    create_rotational_sweep_with_history(k, curves_to_sweep, base_pt, axis, angle_deg, cap_ends, None)
+}
+
+/// Records native curve-to-wall correspondences while constructing a rotational sweep.
+pub fn create_rotational_sweep_with_history(
+    k: &mut Kernel,
+    curves_to_sweep: &[Option<&Curve>],
+    base_pt: Point3,
+    axis: Vec3,
+    angle_deg: f64,
+    cap_ends: bool,
+    history: Option<LinearSweepHistory<'_>>,
+) -> Result<Brep> {
     crate::profile::profile_scope!(k, "sweep::rotational");
     // Sweep copies of the inputs: CreateRotationalSweep consumes the curves.
     let curve_copies = copy_curves_for_consuming_sweep(k, curves_to_sweep)?;
 
     let mut curve_copies: Vec<Option<Curve>> = curve_copies.into_iter().map(Some).collect();
     build(k, |pc, model| {
-        pc.create_partial_rotational_sweep(
+        pc.create_partial_rotational_sweep_with_history(
             model,
             PrimitiveModel::MAIN,
             &mut curve_copies,
@@ -260,6 +273,7 @@ pub fn create_rotational_sweep(
             axis,
             angle_deg,
             repeated(1, cap_ends),
+            history,
         )
     })
 }

@@ -464,6 +464,19 @@ pub fn create_planar_faces_with_3d_curves(
     tol_3d: f64,
     fenv: &mut FaceBuildEnv<'_, '_>,
 ) -> Result<Vec<FaceId>> {
+    create_planar_faces_with_edge_owners(k, b, region, curves, tol_3d, fenv, None)
+}
+
+/// The planar face constructor with the surviving native edge owned by each input curve.
+pub(crate) fn create_planar_faces_with_edge_owners(
+    k: &mut Kernel,
+    b: &mut Brep,
+    region: Option<RegionId>,
+    curves: &[Curve],
+    tol_3d: f64,
+    fenv: &mut FaceBuildEnv<'_, '_>,
+    owners: Option<&mut Vec<Option<EdgeId>>>,
+) -> Result<Vec<FaceId>> {
     let _ = tol_3d; // SM_REF1(d3DToleranceArg)
 
     // Check for region default.
@@ -479,7 +492,8 @@ pub fn create_planar_faces_with_3d_curves(
         // (the curves themselves go into the new edges upstream: exact copies)
         ordered.push(Some(at(curves, ci)?.clone_for_evaluation()?));
     }
-    let made = create_faces_with_curves(
+    let mut ordered_owners = Vec::new();
+    let made = create_faces_with_curves_and_edge_owners(
         k,
         b,
         region,
@@ -488,7 +502,17 @@ pub fn create_planar_faces_with_3d_curves(
         &plane.orients,
         Some(plane.plane),
         fenv,
+        owners.is_some().then_some(&mut ordered_owners),
     )?;
+    if let Some(owners) = owners {
+        owners.clear();
+        owners.resize(curves.len(), None);
+        for (&source, owner) in plane.ordered_curves.iter().zip(ordered_owners) {
+            if let Some(target) = owners.get_mut(source) {
+                *target = owner.filter(|&edge| b.edges().get(edge).is_some());
+            }
+        }
+    }
     Ok(made.faces)
 }
 
@@ -520,6 +544,23 @@ pub fn create_faces_with_curves(
     orientations: &[OrientType],
     surface: Option<Surface>,
     fenv: &mut FaceBuildEnv<'_, '_>,
+) -> Result<NewFaces> {
+    create_faces_with_curves_and_edge_owners(
+        k, b, region, loops, curves_3d, orientations, surface, fenv, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_faces_with_curves_and_edge_owners(
+    k: &mut Kernel,
+    b: &mut Brep,
+    region: Option<RegionId>,
+    loops: &[usize],
+    curves_3d: Option<Vec<Option<Curve>>>,
+    orientations: &[OrientType],
+    surface: Option<Surface>,
+    fenv: &mut FaceBuildEnv<'_, '_>,
+    mut owners: Option<&mut Vec<Option<EdgeId>>>,
 ) -> Result<NewFaces> {
     // Check for region default.
     let region = region.or_else(|| b.infinite_region());
@@ -656,6 +697,10 @@ pub fn create_faces_with_curves(
                     &mut made,
                     Some(&mut *fenv.env),
                 )?;
+
+                if let Some(owners) = owners.as_deref_mut() {
+                    owners.push(made.edge);
+                }
 
                 // A new face must be created when the loop exhausts:
                 if last_edge && made.face.is_none() {

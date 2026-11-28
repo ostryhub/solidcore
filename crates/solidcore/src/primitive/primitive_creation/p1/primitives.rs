@@ -171,6 +171,69 @@ pub struct LinearSweepHistory<'a> {
 }
 
 impl LinearSweepHistory<'_> {
+    pub(crate) fn record_rotational_profile(
+        &self,
+        result: &mut Brep,
+        owners: &[Option<EdgeId>],
+        faces: &[FaceId],
+    ) -> Result<()> {
+        use crate::{topology::edge, EntityRef};
+        let mut edge_sources = BTreeMap::new();
+        for (from, owner) in self.edges.iter().zip(owners) {
+            let Some(owner) = *owner else {
+                continue;
+            };
+            edge_sources
+                .entry(owner)
+                .and_modify(|prior: &mut Option<&LinearSweepCurveSource>| {
+                    if prior.is_some_and(|prior| prior.edge != from.edge || prior.vertices != from.vertices) {
+                        *prior = None;
+                    }
+                })
+                .or_insert(Some(from));
+        }
+        let mut vertices = BTreeMap::new();
+        for (owner, source) in edge_sources {
+            let Some(from) = source else {
+                continue;
+            };
+            result.record_new_operation_history(
+                self.source,
+                EntityRef::Edge(from.edge),
+                EntityRef::Edge(owner),
+                ConstructionHistory::Modified,
+            )?;
+            let (start, end) = edge::start_end_vertices(result, owner)?;
+            for (source, target) in from.vertices.into_iter().zip([start, end]) {
+                if let (Some(source), Some(target)) = (source, target) {
+                    vertices
+                        .entry(target)
+                        .and_modify(|known| {
+                            if *known != Some(source) {
+                                *known = None;
+                            }
+                        })
+                        .or_insert(Some(source));
+                }
+            }
+        }
+        for (target, source) in vertices {
+            let Some(source) = source else {
+                continue;
+            };
+            result.record_new_operation_history(
+                self.source,
+                EntityRef::Vertex(source),
+                EntityRef::Vertex(target),
+                ConstructionHistory::Identity,
+            )?;
+        }
+        if let (Some(source), [target]) = (self.face, faces) {
+            self.record(result, *target, EntityRef::Face(source), GenerationRole::FirstCap)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn record_side(&self, result: &mut Brep, face: FaceId, curve: usize) -> Result<()> {
         if let Some(source) = self.edges.get(curve) {
             self.record(
@@ -1852,7 +1915,7 @@ pub fn analytic_rotational_sweep(
     k: &mut Kernel,
     brep: &mut Brep,
     curve: &Curve,
-    axis_base: crate::math::Point3,
+    axis_base: Point3,
     axis: Vec3,
 ) -> Result<()> {
     use crate::curve::curve::Curve;

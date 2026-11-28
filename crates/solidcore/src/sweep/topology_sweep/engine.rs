@@ -442,40 +442,44 @@ impl TopologySweep {
         Ok(())
     }
 
-    /// The far rim and the corner's sweep rail meet at only one native vertex.
-    fn record_swept_far_corner(
+    /// Each rim and the corner's sweep rail meet at only one native vertex.
+    fn record_swept_corners(
         &self,
         access: &mut impl SweepAccess,
         source: VertexRef,
         rail: EdgeRef,
-        far_rim: Option<EdgeRef>,
+        rims: [Option<EdgeRef>; 2],
     ) -> Result<()> {
         if !self.record_history {
             return Ok(());
         }
-        let Some(far_rim) = far_rim else {
-            return Ok(());
-        };
         let (first, last) = endpoints(access, rail)?;
-        let vertices = edge::vertices(access.brep(far_rim.0)?, far_rim.1, None)?;
-        let [Some(rim_first), Some(rim_last)] = vertices.as_slice() else {
-            return Ok(());
-        };
-        if first == last || rim_first == rim_last {
+        if first == last {
             return Ok(());
         }
-        let on_rim = |vertex| vertex == (far_rim.0, *rim_first) || vertex == (far_rim.0, *rim_last);
-        let target = match (on_rim(first), on_rim(last)) {
-            (true, false) => first,
-            (false, true) => last,
-            _ => return Ok(()),
-        };
-        self.record_generation(
-            access,
-            (source.0, crate::EntityRef::Vertex(source.1)),
-            (target.0, crate::EntityRef::Vertex(target.1)),
-            GenerationRole::LastCap,
-        )
+        for (rim, role) in rims.into_iter().zip([GenerationRole::FirstCap, GenerationRole::LastCap]) {
+            let Some(rim) = rim else { continue; };
+            let vertices = edge::vertices(access.brep(rim.0)?, rim.1, None)?;
+            let [Some(rim_first), Some(rim_last)] = vertices.as_slice() else {
+                continue;
+            };
+            if rim_first == rim_last {
+                continue;
+            }
+            let on_rim = |vertex| vertex == (rim.0, *rim_first) || vertex == (rim.0, *rim_last);
+            let target = match (on_rim(first), on_rim(last)) {
+                (true, false) => first,
+                (false, true) => last,
+                _ => continue,
+            };
+            self.record_generation(
+                access,
+                (source.0, crate::EntityRef::Vertex(source.1)),
+                (target.0, crate::EntityRef::Vertex(target.1)),
+                role,
+            )?;
+        }
+        Ok(())
     }
 
     /// `SweepEdgeHigh`, including mappings and tolerances after face construction.
@@ -544,7 +548,7 @@ impl TopologySweep {
         // `s3DCurves.FindElement(curve)`: MakeFaceWithCurves deleted (and nulled the
         // slot of) a degenerate curve or one coincident with an earlier edge: stale
         let live = |index: usize| built.curve_edges.get(index).copied().flatten().is_some();
-        if let Some(index) = swept.start_curve {
+        let first_rim = if let Some(index) = swept.start_curve {
             let new = owner(index)?;
             set_edge_tolerance(a, new, swept.start_curve_tol)?;
             self.record_generation(
@@ -553,7 +557,10 @@ impl TopologySweep {
                 (new.0, crate::EntityRef::Edge(new.1)),
                 GenerationRole::FirstCap,
             )?;
-        }
+            Some(new)
+        } else {
+            None
+        };
         if let Some(index) = swept.far_end_curve.filter(|&i| i < curve_count && live(i)) {
             let new = owner(index)?;
             set_edge_tolerance(a, new, swept.edge_tol)?;
@@ -594,7 +601,7 @@ impl TopologySweep {
             self.set_same(Some(v(start)), Some(v(image)));
             result.start_vertex = Some(image);
             self.set_higher(Some(v(start)), Some(e(new)));
-            self.record_swept_far_corner(a, start, new, result.far_edge)?;
+            self.record_swept_corners(a, start, new, [first_rim, result.far_edge])?;
             result.start_edge = Some(new);
         } else {
             self.set_same(Some(v(start)), Some(v(start)));
@@ -624,7 +631,7 @@ impl TopologySweep {
                 result.end_vertex = Some(image);
             }
             self.set_higher(Some(v(end)), Some(e(new)));
-            self.record_swept_far_corner(a, end, new, result.far_edge)?;
+            self.record_swept_corners(a, end, new, [first_rim, result.far_edge])?;
             result.end_edge = Some(new);
         } else {
             self.set_same(Some(v(end)), Some(v(end)));

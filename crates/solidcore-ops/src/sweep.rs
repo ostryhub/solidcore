@@ -33,7 +33,7 @@ use solidcore::primitive::primitive_creation::SweepOptions;
 use solidcore::prism::profile as kp;
 use solidcore::sweep::api_brep::{
     create_curve_sweep_with_placements, create_linear_sweep, create_linear_sweep_with_history,
-    create_rotational_sweep, CornerRefusal as KRefusal, LinearSweepCurveSource,
+    create_rotational_sweep, create_rotational_sweep_with_history, CornerRefusal as KRefusal, LinearSweepCurveSource,
     LinearSweepHistory, OffsetCornerType, TaperExtrude,
 };
 use solidcore::sweep::api_surfaces::create_skin_primitive;
@@ -778,6 +778,28 @@ pub fn revolve(
     angle: f64,
     cap: bool,
 ) -> Result<Body> {
+    revolve_with_history(profile, origin, axis, angle, cap, None)
+}
+
+/// Original occurrence owners in the order of the delivered revolution curves.
+pub struct RevolveHistorySources<'a> {
+    /// Owner of the native profile occurrences.
+    pub body: &'a Body,
+    /// Optional selected face supplying the cap.
+    pub face: Option<FaceId>,
+    /// Original edges and directed endpoints.
+    pub edges: Vec<LinearSweepCurveSource>,
+}
+
+/// Revolves a profile while retaining the original ordered native curve occurrences.
+pub fn revolve_with_history(
+    profile: &[Curve],
+    origin: [f64; 3],
+    axis: [f64; 3],
+    angle: f64,
+    cap: bool,
+    sources: Option<RevolveHistorySources<'_>>,
+) -> Result<Body> {
     if !coord_ok(&origin) || !angle.is_finite() || !(angle > 1e-9 && angle <= TURN_LIMIT) {
         return Err(Error::Argument);
     }
@@ -785,7 +807,18 @@ pub fn revolve(
         let made = parsed!(parse(k, profile));
         // a whole turn at most
         let degrees = degrees(angle).min(360.0);
-        match directed::revolve(k, &made.refs(), v3(origin), v3(axis), degrees, cap) {
+        let (owner, face, edges) = match sources {
+            Some(source) => (Some(source.body.lock()), source.face, source.edges),
+            None => (None, None, Vec::new()),
+        };
+        let history = owner.as_deref().map(|source| LinearSweepHistory {
+            source,
+            face,
+            edges,
+        });
+        match directed::revolve_with_history(
+            k, &made.refs(), v3(origin), v3(axis), degrees, cap, history,
+        ) {
             Ok(r) => finish(k, r, if cap { Expect::SOLID } else { Expect::FACES }),
             Err(e) => Ok(Err(directed_or_status(e))),
         }
@@ -993,8 +1026,24 @@ pub fn sweep_placed_with_history(
                 PathShape::Is(a) => {
                     // a whole turn at most
                     let degrees = degrees(a.angle).min(360.0);
-                    let r = match create_rotational_sweep(k, &refs, a.centre, a.axis, degrees, cap)
-                    {
+                    let matching_sources = sources
+                        .as_ref()
+                        .filter(|sources| sources.profile_edges.len() == refs.len());
+                    let made = if let Some(sources) = matching_sources {
+                        let (source, face) = sources.profile;
+                        let source = source.lock();
+                        let history = source.attribute_store().has_operation_history().then(|| LinearSweepHistory {
+                            source: &source,
+                            face,
+                            edges: sources.profile_edges.to_vec(),
+                        });
+                        create_rotational_sweep_with_history(
+                            k, &refs, a.centre, a.axis, degrees, cap, history,
+                        )
+                    } else {
+                        create_rotational_sweep(k, &refs, a.centre, a.axis, degrees, cap)
+                    };
+                    let r = match made {
                         Ok(r) => r,
                         Err(e) => return Ok(Err(status(e))),
                     };

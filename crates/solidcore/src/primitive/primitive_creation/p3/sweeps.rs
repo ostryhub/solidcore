@@ -41,7 +41,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{construct::target, geometry::bspline, PrimitiveAccess};
+use super::{
+    access::planar_faces_with_edge_owners, construct::target, geometry::bspline, PrimitiveAccess,
+};
 use crate::curve::curve::Curve;
 use crate::curve::curve::CurveKind;
 use crate::curve::ellipse::Ellipse;
@@ -177,7 +179,18 @@ pub fn split_curves_on_axis(
     axis: Vec3,
     tol: f64,
 ) -> Result<()> {
+    split_curves_on_axis_inner(k, curves, axis_base, axis, tol).map(|_| ())
+}
+
+fn split_curves_on_axis_inner(
+    k: &Kernel,
+    curves: &mut Vec<Option<Curve>>,
+    axis_base: Point3,
+    axis: Vec3,
+    tol: f64,
+) -> Result<bool> {
     let mut out = Vec::new();
+    let mut changed = false;
     let axis_line = Line::infinite(axis_base, axis, 3, false);
     let axis_ivl = axis_line.natural_interval();
     for slot in curves.iter_mut() {
@@ -197,6 +210,7 @@ pub fn split_curves_on_axis(
             out.push(Some(curve));
             continue;
         }
+        changed = true;
         at.sort_by(f64::total_cmp);
         let closed = curve.is_closed(k, &ivl, tol)?;
         let mut pieces = Vec::new();
@@ -225,7 +239,7 @@ pub fn split_curves_on_axis(
         out.extend(pieces.into_iter().map(Some));
     }
     *curves = out;
-    Ok(())
+    Ok(changed)
 }
 
 fn entity(b: BrepId, item: EntityRef) -> Result<SweepEntity> {
@@ -682,16 +696,45 @@ impl PrimitiveCreation {
         angle_deg: f64,
         options: RepeatedSweepOptions,
     ) -> Result<()> {
+        self.create_partial_rotational_sweep_with_history(
+            a, brep, curves, axis_base, axis, angle_deg, options, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_partial_rotational_sweep_with_history(
+        &mut self,
+        a: &mut impl PrimitiveAccess,
+        brep: BrepId,
+        curves: &mut Vec<Option<Curve>>,
+        axis_base: Point3,
+        axis: Vec3,
+        angle_deg: f64,
+        options: RepeatedSweepOptions,
+        mut history: Option<LinearSweepHistory<'_>>,
+    ) -> Result<()> {
         self.init_entity_maps();
         let region = target(self, brep)?;
         let previous = a.kernel(brep)?.context.doing_boolean();
         a.kernel_mut(brep)?.context.set_doing_boolean(true);
         let result = (|| {
             if options.test_continuity {
-                split(a, brep, curves, None)?;
+                split(
+                    a,
+                    brep,
+                    curves,
+                    history.as_mut().map(|history| &mut history.edges),
+                )?;
             }
             if angle_deg >= 359.99999 {
-                return self.create_rotational_sweep(a, brep, curves, axis_base, axis);
+                return self.create_rotational_sweep_with_history(
+                    a,
+                    brep,
+                    curves,
+                    axis_base,
+                    axis,
+                    history.as_ref(),
+                );
             }
             if options.cap_ends && options.repetitions != 1 {
                 return Err(SolidError::primitive_failed(
@@ -703,12 +746,25 @@ impl PrimitiveCreation {
             // Not upstream (WR-590, opt-in): no curve meets the axis inside itself
             // (CheckCurveSweep's SM_SC_ROT_ON_CURVE)
             if a.kernel(brep)?.fixes.revolve_splits_curves_on_axis {
-                split_curves_on_axis(a.kernel(brep)?, curves, axis_base, axis, tolerance)?;
+                if history.is_some() {
+                    if split_curves_on_axis_inner(a.kernel(brep)?, curves, axis_base, axis, tolerance)? {
+                        history = None;
+                    }
+                } else {
+                    split_curves_on_axis(a.kernel(brep)?, curves, axis_base, axis, tolerance)?;
+                }
             }
             a.set_editing(brep, true)?;
             let mut faces = Vec::new();
             let mut edges = Vec::new();
-            if ignored(a.planar_faces(region, curves, tolerance, &mut faces))?.is_none() {
+            let mut owners = Vec::new();
+            let planar = if history.is_some() {
+                planar_faces_with_edge_owners(a, region, curves, tolerance, &mut faces, Some(&mut owners))
+            } else {
+                a.planar_faces(region, curves, tolerance, &mut faces)
+            };
+            if ignored(planar)?.is_none() {
+                owners.clear();
                 for slot in curves.iter_mut() {
                     let Some(edge) = ignored(a.wire(brep, slot))? else {
                         return Err(SolidError::primitive_failed(
@@ -717,6 +773,9 @@ impl PrimitiveCreation {
                         ));
                     };
                     edges.push(edge);
+                    if history.is_some() {
+                        owners.push(Some(edge));
+                    }
                 }
                 join_profile_wire_ends(a, brep, &edges)?;
                 faces.clear();
@@ -741,12 +800,18 @@ impl PrimitiveCreation {
             } else {
                 cap = false;
             }
+            if let Some(history) = &history {
+                a.with_primitive_brep(brep, |_, result| {
+                    history.record_rotational_profile(result, &owners, &faces)
+                })?;
+            }
             let mut rotation = RotationalSweepGeometry::new(axis_base, axis, angle_deg, tolerance);
             // Not upstream (WR-448, #545): analytic side faces
             rotation.set_analytic_revolutions(a.kernel(brep)?.fixes.revolve_analytic_profile_faces);
             let geometry = SweepGeometry::Rotation(rotation);
             let mut sweep = TopologySweep {
                 repetitions: options.repetitions,
+                record_history: history.is_some(),
                 ..Default::default()
             };
             if self.tag_id() > 0 {

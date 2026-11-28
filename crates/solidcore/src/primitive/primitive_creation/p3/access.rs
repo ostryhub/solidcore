@@ -50,23 +50,9 @@ pub trait PrimitiveAccess: SweepAccess {
         tolerance: f64,
         faces: &mut Vec<FaceId>,
     ) -> Result<()> {
-        let input: Vec<Curve> = curves.iter().flatten().cloned().collect();
-        *faces = with_face_env(self, region.0, |kernel, model, fenv| {
-            crate::topology::brep::p8::create_planar_faces_with_3d_curves(
-                kernel,
-                model,
-                Some(region.1),
-                &input,
-                tolerance,
-                fenv,
-            )
-        })?;
-        // consumed on success: the B-rep owns every curve, each slot stays empty
-        for slot in curves.iter_mut() {
-            *slot = None;
-        }
-        Ok(())
+        planar_faces_with_edge_owners(self, region, curves, tolerance, faces, None)
     }
+
     /// Create one planar face from its boundary curves
     /// (`SmBrep::CreatePlanarFaceWith3DCurves`).
     fn planar_face(
@@ -245,6 +231,35 @@ pub trait PrimitiveAccess: SweepAccess {
                 .map(|_| ())
         })
     }
+}
+
+/// The planar face constructor and, when requested, its actual input edge owners.
+pub(super) fn planar_faces_with_edge_owners(
+    access: &mut (impl SweepAccess + ?Sized),
+    region: RegionRef,
+    curves: &mut Vec<Option<Curve>>,
+    tolerance: f64,
+    faces: &mut Vec<FaceId>,
+    owners: Option<&mut Vec<Option<EdgeId>>>,
+) -> Result<()> {
+    let input: Vec<Curve> = curves.iter().flatten().cloned().collect();
+    let aligned = input.len() == curves.len();
+    *faces = with_face_env(access, region.0, |kernel, model, fenv| {
+        crate::topology::brep::p8::create_planar_faces_with_edge_owners(
+            kernel,
+            model,
+            Some(region.1),
+            &input,
+            tolerance,
+            fenv,
+            if aligned { owners } else { None },
+        )
+    })?;
+    // consumed on success: the B-rep owns every curve, each slot stays empty
+    for slot in curves.iter_mut() {
+        *slot = None;
+    }
+    Ok(())
 }
 
 /// Run `body` on `brep` with the face-construction environment of
