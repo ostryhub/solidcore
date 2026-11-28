@@ -55,7 +55,7 @@ use crate::kernel::Kernel;
 use crate::math::{max4, Point3, Vec3, EFF_ZERO, EFF_ZERO_SQRT, PI};
 use crate::nurbs::b_spline_curve::p1::BSplineCurve;
 use crate::primitive::primitive_creation::p1::{
-    analytic_rotational_sweep, LinearSweepHistory, PrimitiveCreation,
+    analytic_rotational_sweep, LinearSweepCurveSource, LinearSweepHistory, PrimitiveCreation,
 };
 use crate::surface::surf_of_revolution::p1::SurfOfRevolution;
 use crate::surface::surface::Surface;
@@ -96,7 +96,7 @@ fn split(
     a: &impl PrimitiveAccess,
     b: BrepId,
     curves: &mut Vec<Option<Curve>>,
-    mut edge_owners: Option<&mut Vec<crate::topology::EdgeId>>,
+    mut edge_owners: Option<&mut Vec<LinearSweepCurveSource>>,
 ) -> Result<()> {
     let mut index = 0;
     while let Some(slot) = curves.get(index) {
@@ -120,7 +120,16 @@ fn split(
             );
             if let Some(owners) = edge_owners.as_deref_mut() {
                 if let Some(&source) = owners.get(index) {
-                    owners.splice(index..=index, std::iter::repeat(source).take(count));
+                    owners.splice(index..=index, (0..count).map(|piece| {
+                        let [first, last] = source.vertices;
+                        LinearSweepCurveSource {
+                            edge: source.edge,
+                            vertices: [
+                                if piece == 0 { first } else { None },
+                                if piece + 1 == count { last } else { None },
+                            ],
+                        }
+                    }));
                 }
             }
             index += count;

@@ -93,7 +93,7 @@ use crate::kernel::Kernel;
 use crate::nurbs::b_spline_curve::p1::BSplineCurve;
 use crate::nurbs::knots::Side;
 use crate::primitive::primitive_creation::model::PrimitiveModel;
-pub use crate::primitive::primitive_creation::p1::LinearSweepHistory;
+pub use crate::primitive::primitive_creation::p1::{LinearSweepCurveSource, LinearSweepHistory};
 use crate::primitive::primitive_creation::p1::PrimitiveCreation;
 use crate::primitive::primitive_creation::p3::RepeatedSweepOptions;
 use crate::primitive::primitive_creation::SweepOptions;

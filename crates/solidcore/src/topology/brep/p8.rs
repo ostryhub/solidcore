@@ -120,6 +120,8 @@ pub struct FaceInRegion {
     pub shell: Option<ShellId>,
     /// `rpNewFace`.
     pub face: FaceId,
+    /// Actual edges of the natural U-min, V-min, U-max, V-max trim curves.
+    pub(crate) natural_edges: [Option<EdgeId>; 4],
 }
 
 /// The faces made by [`create_faces_with_curves`] and [`make_faces_with_curves`].
@@ -242,7 +244,8 @@ pub fn create_face_in_region_from_surface(
             orientations: natural.orients,
             loop_points: Vec::new(),
         };
-        let made = p7::make_face_with_curves(
+        let mut curve_owners = Vec::new();
+        let made = p7::make_face_with_curve_owners(
             k,
             b,
             region,
@@ -252,6 +255,7 @@ pub fn create_face_in_region_from_surface(
             OrientType::Same,
             None,
             fenv.this_face,
+            &mut curve_owners,
             fenv.env,
         )
         .map_err(as_sm_err)?;
@@ -265,6 +269,7 @@ pub fn create_face_in_region_from_surface(
         Ok(FaceInRegion {
             shell: made.shell,
             face,
+            natural_edges: curve_owners.try_into().unwrap_or_default(),
         })
     })
 }

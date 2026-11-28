@@ -32,8 +32,9 @@ use solidcore::nurbs::b_spline_curve::{BSplineCurve, BSplineCurveForm, Canonical
 use solidcore::primitive::primitive_creation::SweepOptions;
 use solidcore::prism::profile as kp;
 use solidcore::sweep::api_brep::{
-    create_curve_sweep_with_placements, create_linear_sweep, create_rotational_sweep,
-    CornerRefusal as KRefusal, OffsetCornerType, TaperExtrude,
+    create_curve_sweep_with_placements, create_linear_sweep, create_linear_sweep_with_history,
+    create_rotational_sweep, CornerRefusal as KRefusal, LinearSweepCurveSource,
+    LinearSweepHistory, OffsetCornerType, TaperExtrude,
 };
 use solidcore::sweep::api_surfaces::create_skin_primitive;
 use solidcore::sweep::directed;
@@ -899,10 +900,10 @@ pub fn sweep_placed(
 
 /// The original native occurrences corresponding to ordered sweep inputs.
 pub struct SweepHistorySources<'a> {
-    /// Original profile body and selected face when there is one.
-    pub profile: Option<(&'a Body, FaceId)>,
-    /// Single generating boundary when the input has one curve.
-    pub profile_edge: Option<(&'a Body, solidcore::EdgeId)>,
+    /// Delivered profile and its selected face, when present.
+    pub profile: (&'a Body, Option<FaceId>),
+    /// Generating native edges in the same order as the profile curves.
+    pub profile_edges: &'a [LinearSweepCurveSource],
     /// Path owner and ordered native edges.
     pub rail: (&'a Body, &'a [solidcore::EdgeId]),
 }
@@ -929,7 +930,7 @@ pub fn sweep_placed_with_history(
         let Some(sources) = &sources else { return Ok(()); };
         match feature {
             SegmentFeature::FirstCap | SegmentFeature::LastCap => {
-                if let Some((source, face)) = sources.profile {
+                if let (source, Some(face)) = sources.profile {
                     let role = if matches!(feature, SegmentFeature::FirstCap) { GenerationRole::FirstCap } else { GenerationRole::LastCap };
                     contribute(b, faces, source, EntityRef::Face(face), role)?;
                 }
@@ -939,8 +940,8 @@ pub fn sweep_placed_with_history(
                 if let Some(&edge) = edges.get(index) {
                     contribute(b, faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
                 }
-                if let Some((source, edge)) = sources.profile_edge {
-                    contribute(b, faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
+                if let [edge] = sources.profile_edges {
+                    contribute(b, faces, sources.profile.0, EntityRef::Edge(edge.edge), GenerationRole::Side)?;
                 }
             }
         }
@@ -960,7 +961,22 @@ pub fn sweep_placed_with_history(
         let mut doubt: Option<PathDoubt> = None;
         match path::path_as_line(k, &lines, &PATH)? {
             PathShape::Is(l) => {
-                let r = match create_linear_sweep(k, &refs, l.direction, l.length, cap) {
+                let matching_sources = sources
+                    .as_ref()
+                    .filter(|sources| sources.profile_edges.len() == refs.len());
+                let made = if let Some(sources) = matching_sources {
+                    let (source, face) = sources.profile;
+                    let source = source.lock();
+                    let history = source.attribute_store().has_operation_history().then(|| LinearSweepHistory {
+                        source: &source,
+                        face,
+                        edges: sources.profile_edges.to_vec(),
+                    });
+                    create_linear_sweep_with_history(k, &refs, l.direction, l.length, cap, history)
+                } else {
+                    create_linear_sweep(k, &refs, l.direction, l.length, cap)
+                };
+                let r = match made {
                     Ok(r) => r,
                     Err(e) => return Ok(Err(status(e))),
                 };
@@ -1071,8 +1087,8 @@ pub fn sweep_placed_with_history(
                 for &edge in edges {
                     contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
                 }
-                if let Some((source, edge)) = sources.profile_edge {
-                    contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
+                if let [edge] = sources.profile_edges {
+                    contribute(&mut result.brep, &result.side_faces, sources.profile.0, EntityRef::Edge(edge.edge), GenerationRole::Side)?;
                 }
             }
         }

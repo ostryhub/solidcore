@@ -34,7 +34,7 @@ mod primitives;
 
 pub use offset_profile::offset_profile;
 pub use primitives::{
-    analytic_rotational_sweep, create_circle, create_rectangle, Boolean2d, LinearSweepHistory,
+    analytic_rotational_sweep, create_circle, create_rectangle, Boolean2d, LinearSweepCurveSource, LinearSweepHistory,
 };
 
 use std::collections::BTreeMap;

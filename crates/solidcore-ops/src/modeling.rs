@@ -212,7 +212,7 @@ impl Body {
         use solidcore::geom::axis2_placement::Axis2Placement;
         use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
         use solidcore::query::api_queries::face_normal_at_edge;
-        use solidcore::sweep::api_brep::{create_linear_sweep_with_history, LinearSweepHistory};
+        use solidcore::sweep::api_brep::{create_linear_sweep_with_history, LinearSweepCurveSource, LinearSweepHistory};
         use solidcore::topology::face::{p2 as profile_face, p4};
         use solidcore::SolidError;
 
@@ -269,8 +269,8 @@ impl Body {
             let curves: Vec<_> = curves.iter().map(Some).collect();
             let history = records_history.then_some(LinearSweepHistory {
                 source,
-                face: source_face,
-                edges: edge_owners,
+                face: Some(source_face),
+                edges: edge_owners.into_iter().map(LinearSweepCurveSource::unoriented).collect(),
             });
             create_linear_sweep_with_history(kernel, &curves, axis, span, true, history)
         })?;
@@ -324,7 +324,7 @@ impl Body {
         use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
         use solidcore::sweep::api_brep::{
             create_full_rotational_sweep_with_history, non_manifold_rotational_sweep,
-            LinearSweepHistory, SweepSelection,
+            LinearSweepCurveSource, LinearSweepHistory, SweepSelection,
         };
         use solidcore::topology::face::p2 as profile_face;
 
@@ -353,8 +353,8 @@ impl Body {
                 .ok_or_else(|| solidcore::SolidError::null_pointer("revolve_face"))?;
                 let history = records_history.then_some(LinearSweepHistory {
                     source,
-                    face: source_face,
-                    edges: edge_owners,
+                    face: Some(source_face),
+                    edges: edge_owners.into_iter().map(LinearSweepCurveSource::unoriented).collect(),
                 });
                 let curves: Vec<_> = curves.iter().map(Some).collect();
                 let result = create_full_rotational_sweep_with_history(
