@@ -435,9 +435,14 @@ pub fn shelled(body: &Body, order: &Order, open: &[usize], options: ShellOptions
             Ok(faces) => faces,
             Err(error) => return Ok(Err(error)),
         };
-        Ok(shell_brep_simple(kernel, source, options, &faces)
-            .map(Body::new)
-            .map_err(status))
+        let mut shell = match shell_brep_simple(kernel, source, options, &faces) {
+            Ok(shell) => shell,
+            Err(error) => return Ok(Err(status(error))),
+        };
+        if !faces.is_empty() && shell.attribute_store().has_operation_history() {
+            crate::provenance::record_opening_boundaries(source, &mut shell, &faces)?;
+        }
+        Ok(Ok(Body::new(shell)))
     })?
 }
 

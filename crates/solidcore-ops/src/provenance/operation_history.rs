@@ -1,6 +1,8 @@
 //! Immediate construction evidence carried by one keyed application attribute.
 
+mod shell_openings;
 mod surface_edit_topology;
+pub(crate) use shell_openings::record_opening_boundaries;
 pub(crate) use surface_edit_topology::record_offset_topology;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -113,7 +113,7 @@ fn matching_faces(source: &Brep, result: &Brep) -> Result<Option<BTreeMap<FaceId
     Ok(faces)
 }
 
-fn face_origin(body: &Brep, face: FaceId, moved: bool) -> Option<Origin> {
+pub(super) fn face_origin(body: &Brep, face: FaceId, moved: bool) -> Option<Origin> {
     let surface = body.faces().get(face)?.surface.as_ref()?;
     if !matches!(surface.kind(), SurfaceKind::Plane(_)) {
         return None;
@@ -126,7 +126,7 @@ fn face_origin(body: &Brep, face: FaceId, moved: bool) -> Option<Origin> {
     )
 }
 
-fn unique_origin(
+pub(super) fn unique_origin(
     body: &Brep,
     occurrence: EntityRef,
     kind: Entity,
@@ -149,7 +149,7 @@ fn unique_origin(
     roots.all(|candidate| candidate == root).then_some(root)
 }
 
-fn face_pair_edges(
+pub(super) fn face_pair_edges(
     body: &Brep,
     face: impl Fn(FaceId) -> Option<FaceId>,
 ) -> Result<Option<BTreeMap<[FaceId; 2], EdgeId>>> {
@@ -189,7 +189,7 @@ fn vertex_incidence(
     Ok(Some(vertices))
 }
 
-fn continue_occurrence(
+pub(super) fn continue_occurrence(
     source: &Brep,
     original: EntityRef,
     result: &mut Brep,
@@ -366,7 +366,9 @@ fn record_rounded_offset_topology(source: &Brep, result: &mut Brep) -> Result<()
     Ok(())
 }
 
-fn unique_owners<K: Ord, V>(items: impl IntoIterator<Item = (K, V)>) -> BTreeMap<K, Option<V>> {
+pub(super) fn unique_owners<K: Ord, V>(
+    items: impl IntoIterator<Item = (K, V)>,
+) -> BTreeMap<K, Option<V>> {
     let mut result = BTreeMap::new();
     for (key, value) in items {
         result
@@ -377,7 +379,7 @@ fn unique_owners<K: Ord, V>(items: impl IntoIterator<Item = (K, V)>) -> BTreeMap
     result
 }
 
-fn generate_offset(
+pub(super) fn generate_offset(
     source: &Brep,
     parents: [EntityRef; 2],
     result: &mut Brep,
