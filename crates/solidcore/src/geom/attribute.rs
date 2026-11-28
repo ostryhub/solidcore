@@ -672,14 +672,14 @@ pub trait AttributeHandlers: AttributeHandlersBase {
         Ok(Vec::new())
     }
 
-    /// A new occurrence constructed from both source objects together.
+    /// A new occurrence constructed from all listed source objects.
     ///
     /// # Errors
     /// The application's own failures.
-    fn constructed_pair(
+    fn constructed_inputs(
         &self,
         _view: &AttributeView<'_>,
-        _sources: [ObjectKey; 2],
+        _sources: &[Option<ObjectKey>],
         _to: ObjectKey,
         _role: object::GenerationRole,
     ) -> Result<Vec<Placement>> {
@@ -882,12 +882,12 @@ impl<'a> AttributeView<'a> {
 
 /// Which application handler to run.
 #[derive(Debug, Clone, Copy)]
-enum AppHandler {
+enum AppHandler<'a> {
     Split(ObjectKey, ObjectKey, ObjectKey),
     Merge(ObjectKey, ObjectKey, ObjectKey),
     Coincident(ObjectKey, ObjectKey),
     Constructed(ObjectKey, object::ConstructionHistory),
-    ConstructedPair([ObjectKey; 2], ObjectKey, object::GenerationRole),
+    ConstructedInputs(&'a [Option<ObjectKey>], ObjectKey, object::GenerationRole),
     Copy(ObjectKey, ObjectKey),
     Edit(ObjectKey),
     Destruction(ObjectKey),
@@ -1707,19 +1707,19 @@ impl AttributeStore {
             .map(|_| ())
     }
 
-    /// Dispatches a joint construction fact from exactly two inputs.
+    /// Dispatches a joint construction fact.
     ///
     /// # Errors
     /// The application's own failures.
-    pub fn constructed_pair(
+    pub fn constructed_inputs(
         &mut self,
         h: AttributeHandle,
-        sources: [ObjectKey; 2],
+        sources: &[Option<ObjectKey>],
         to: ObjectKey,
         role: object::GenerationRole,
     ) -> Result<()> {
-        const OP: &str = "geom::attribute::AttributeStore::constructed_pair";
-        self.run_application(h, AppHandler::ConstructedPair(sources, to, role), OP)
+        const OP: &str = "geom::attribute::AttributeStore::constructed_inputs";
+        self.run_application(h, AppHandler::ConstructedInputs(sources, to, role), OP)
             .map(|_| ())
     }
 
@@ -1746,7 +1746,7 @@ impl AttributeStore {
     fn run_application(
         &mut self,
         h: AttributeHandle,
-        handler: AppHandler,
+        handler: AppHandler<'_>,
         op: &'static str,
     ) -> Result<bool> {
         let attribute = self.attr(h, op)?;
@@ -1764,8 +1764,8 @@ impl AttributeStore {
             AppHandler::Merge(o1, o2, m) => handlers.merge(&view, o1, o2, m)?,
             AppHandler::Coincident(from, to) => handlers.coincident(&view, from, to)?,
             AppHandler::Constructed(to, role) => handlers.constructed(&view, to, role)?,
-            AppHandler::ConstructedPair(sources, to, role) => {
-                handlers.constructed_pair(&view, sources, to, role)?
+            AppHandler::ConstructedInputs(sources, to, role) => {
+                handlers.constructed_inputs(&view, sources, to, role)?
             }
             AppHandler::Copy(from, to) => handlers.copy(&view, from, to)?,
             AppHandler::Edit(edited) => handlers.edit(&view, edited)?,

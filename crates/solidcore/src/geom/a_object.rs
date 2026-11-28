@@ -296,25 +296,27 @@ pub fn notify_constructed(
     attributes.constructed(handle, target.key, relation)
 }
 
-/// Records one generated occurrence whose construction requires both named sources.
+/// Records a generated occurrence whose construction requires every listed source.
 ///
 /// # Errors
 /// The provenance attribute's handler rejected the construction.
-pub fn notify_constructed_pair(
+pub fn notify_constructed_inputs(
     attributes: &mut AttributeStore,
-    sources: [ObjectRef; 2],
+    sources: &[Option<ObjectRef>],
     target: ObjectRef,
     role: object::GenerationRole,
 ) -> Result<()> {
     if !attributes.has_operation_history() {
         return Ok(());
     }
-    let sources = sources.map(|source| source.key);
-    let owner = sources
+    let keys: Vec<_> = sources.iter().map(|source| source.map(|source| source.key)).collect();
+    let owner = keys
         .iter()
-        .find_map(|&key| attributes.find_attribute(key, ids::OPERATION_HISTORY));
+        .copied()
+        .flatten()
+        .find_map(|key| attributes.find_attribute(key, ids::OPERATION_HISTORY));
     match owner {
-        Some(owner) => attributes.constructed_pair(owner, sources, target.key, role),
+        Some(owner) => attributes.constructed_inputs(owner, &keys, target.key, role),
         None => Ok(()),
     }
 }

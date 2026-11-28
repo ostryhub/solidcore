@@ -3947,7 +3947,24 @@ pub fn squeeze_edge(
     survivor: VertexId,
 ) -> Result<()> {
     with_caller_identities(k, b, env, None, |k, b, env| {
-        squeeze_edge_in(k, b, env, e, survivor)
+        squeeze_edge_in(k, b, env, e, survivor, false)
+    })
+}
+
+/// Removes the intermediate vertex when refinement joins two adjoining edge spans.
+/// The retained remote endpoint is a different selection occurrence.
+///
+/// # Errors
+/// The same edit and notification failures as [`squeeze_edge`].
+pub(super) fn squeeze_edge_after_join(
+    k: &mut Kernel,
+    b: &mut Brep,
+    env: &mut NotifyEnv<'_>,
+    e: EdgeId,
+    survivor: VertexId,
+) -> Result<()> {
+    with_caller_identities(k, b, env, None, |k, b, env| {
+        squeeze_edge_in(k, b, env, e, survivor, true)
     })
 }
 
@@ -3959,6 +3976,7 @@ fn squeeze_edge_in(
     env: &mut NotifyEnv<'_>,
     e: EdgeId,
     survivor: VertexId,
+    erases_intermediate_vertex: bool,
 ) -> Result<()> {
     // get edge vertices
     let v1 = edge::vertex(b, e)?;
@@ -4061,6 +4079,19 @@ fn squeeze_edge_in(
         // delete pEU; delete pVU
         b.remove_edgeuse_record(eu)?;
         b.remove_vertexuse_record(vu)?;
+    }
+
+    if erases_intermediate_vertex && env.attributes.has_operation_history() {
+        use crate::geom::a_object::notify_constructed;
+        use crate::geom::object::ConstructionHistory;
+
+        let erased = (env.key_of)(EntityRef::Vertex(del_vertex));
+        notify_constructed(
+            env.attributes,
+            erased,
+            erased,
+            ConstructionHistory::DiscardContinuation,
+        )?;
     }
 
     // inform public two vertices are being merged into one

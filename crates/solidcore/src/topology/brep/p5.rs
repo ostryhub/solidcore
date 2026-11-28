@@ -956,13 +956,9 @@ pub fn delete_topological_vertex_with_notifications(
     ))?;
     let surviving_vertex = crate::topology::edge::other_vertex(b, deleted, Some(vertex))?
         .ok_or_else(|| SolidError::null_pointer(OP))?;
-    squeeze_edge(
-        k,
-        b,
-        notifications.as_deref_mut(),
-        deleted,
-        surviving_vertex,
-    )?;
+    with_p3_notifications(k, b, notifications.as_deref_mut(), |k, b, env| {
+        crate::topology::brep::p3::squeeze_edge_after_join(k, b, env, deleted, surviving_vertex)
+    })?;
     crate::error::ignore_status(notify_edge_pre_edit(k, b, survivor, notifications))?;
     if !crate::topology::edge::is_wire(b, survivor)? {
         for eu in crate::topology::edge::edgeuses(b, survivor, None, None)? {

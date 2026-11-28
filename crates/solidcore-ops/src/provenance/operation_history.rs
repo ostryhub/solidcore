@@ -269,6 +269,10 @@ impl HistoryTag {
                 continue;
             }
             let stage = match relation {
+                ConstructionHistory::DiscardContinuation => {
+                    link.weaken();
+                    continue;
+                }
                 ConstructionHistory::Identity => {
                     if link.relation == HistoryRelation::Ancestry {
                         link.relation = HistoryRelation::Identity;
@@ -419,14 +423,14 @@ impl Provenance for HistoryTag {
         Some(constructed)
     }
 
-    fn constructed_pair(
+    fn constructed_inputs(
         &self,
-        sources: [Option<&Self>; 2],
+        sources: &[Option<&Self>],
         target: Option<&Self>,
         role: GenerationRole,
     ) -> Option<Self> {
         let mut joint = Self::default();
-        for source in sources {
+        for source in sources.iter().copied() {
             if let Some(source) = source {
                 let mut contribution = source.clone();
                 contribution.apply(ConstructionHistory::Generated(role));

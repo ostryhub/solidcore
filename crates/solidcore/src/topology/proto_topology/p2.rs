@@ -178,11 +178,16 @@ const VD_TOL_FACTOR: f64 = 5.0;
 /// Every method answers for a live handle of the kind it names; `None` is an unknown
 /// handle or one of another kind (a dereference of a bad pointer upstream).
 pub trait ProtoBrep<O>: ProtoGeometry<O> + ProtoTopology<O> {
-    /// Records the geometry owners of a newly imprinted face/face intersection edge.
+    /// Records the geometry owners of a newly imprinted intersection occurrence.
     ///
     /// # Errors
-    /// The owner's construction attribute rejected the edge evidence.
-    fn record_face_intersection_edge(&mut self, _faces: [O; 2], _edge: O) -> Result<()> {
+    /// The owner's construction attribute rejected the evidence.
+    fn record_imprint_construction(
+        &mut self,
+        _sources: &[Option<O>],
+        _occurrence: O,
+        _role: crate::geom::object::GenerationRole,
+    ) -> Result<()> {
         Ok(())
     }
     /// `SmEdge::GetInterval`.
@@ -836,7 +841,9 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
         brep: &mut impl ProtoBrep<O>,
         vd: VertexDefId,
     ) -> Result<()> {
-        for which in [1, 2] {
+        let mut sources = [None; 2];
+        let mut created = [None; 2];
+        for (slot, which) in [1, 2].into_iter().enumerate() {
             // If we're on an Edge, save that Edge for checking splits, after merge.
             let v = self.vd_ref(vd)?;
             let this_edge = v.brep_point_classif(which).edge_object();
@@ -845,14 +852,16 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
             // (if it creates one). Save the original topology and restore it after.
             let pc_type = v.brep_point_classif(which).point_class();
             let pc_object = v.brep_point_classif(which).object();
+            sources[slot] = pc_object;
             let position = v.position();
 
             let v = self.vd_mut(vd)?;
             let outputs =
                 brep.merge_point_class_into_brep(k, v.brep_point_classif_mut(which), position)?;
 
-            if outputs.new_vertices.len() == 1 {
-                v.set_final_vertex(which, outputs.new_vertices.first().copied());
+            if let [vertex] = outputs.new_vertices.as_slice() {
+                created[slot] = Some(*vertex);
+                v.set_final_vertex(which, Some(*vertex));
             } else if v.src_topo_type(which) == PointClassType::Vertex {
                 let vertex = v.brep_point_classif(which).vertex_object();
                 v.set_final_vertex(which, vertex);
@@ -877,6 +886,15 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
                 self.vd_mut(vd)?
                     .brep_point_classif_mut(which)
                     .set_class_object(pc_type, pc_object);
+            }
+        }
+        if let [Some(first), Some(second)] = sources {
+            for vertex in created.into_iter().flatten() {
+                brep.record_imprint_construction(
+                    &[Some(first), Some(second)],
+                    vertex,
+                    crate::geom::object::GenerationRole::IntersectionVertex,
+                )?;
             }
         }
         Ok(())
@@ -1212,8 +1230,25 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
         }
 
         if let (Some(first), Some((second, second_edge))) = (old_f1, face2_imprint) {
-            for edge in [new_e1, second_edge].into_iter().flatten() {
-                brep.record_face_intersection_edge([first, second], edge)?;
+            for (edge, start, end) in [
+                (new_e1, start_vtx1, end_vtx1),
+                (second_edge, start_vtx2, end_vtx2),
+            ] {
+                let Some(edge) = edge else { continue };
+                // The two parent faces witness the intersection curve. The exact
+                // endpoint constructions additionally distinguish its bounded branch.
+                let distinct_bounds = start != end;
+                let sources = [
+                    Some(first),
+                    Some(second),
+                    distinct_bounds.then_some(start),
+                    distinct_bounds.then_some(end),
+                ];
+                brep.record_imprint_construction(
+                    &sources,
+                    edge,
+                    crate::geom::object::GenerationRole::FaceIntersection,
+                )?;
             }
         }
 

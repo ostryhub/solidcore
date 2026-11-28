@@ -135,6 +135,8 @@ pub enum GenerationRole {
     DifferenceBoundary,
     /// A Boolean imprint edge made from the intersection of two source faces.
     FaceIntersection,
+    /// A Boolean imprint vertex made from two intersecting source occurrences.
+    IntersectionVertex,
     /// A cap constructed around a source vertex.
     Corner,
 }
@@ -152,6 +154,7 @@ impl GenerationRole {
             Self::TerminatingLimit => "terminating-limit",
             Self::DifferenceBoundary => "difference-boundary",
             Self::FaceIntersection => "face-intersection",
+            Self::IntersectionVertex => "intersection-vertex",
             Self::Corner => "corner",
         }
     }
@@ -162,6 +165,8 @@ impl GenerationRole {
 pub enum ConstructionHistory {
     /// A source candidate that cannot certify same-kind continuation.
     Ancestry,
+    /// The keyed occurrence is erased as a selectable element but keeps contextual ancestry.
+    DiscardContinuation,
     /// An exactly retained native occurrence.
     Identity,
     /// A same-kind continuation with a changed geometric patch.

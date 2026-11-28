@@ -796,17 +796,66 @@ impl CurveOnClassifyBrep<H> for Objs<&mut ArenaPair<'_>> {
     }
 }
 
+impl ArenaPair<'_> {
+    fn has_unique_imprint_point(&self, [first, second]: [H; 2]) -> bool {
+        use crate::curve::curve::CurveKind;
+        use crate::surface::surface::SurfaceKind;
+
+        let (edge, face) = match (first.kind, second.kind) {
+            (K_VERTEX, _) | (_, K_VERTEX) => return true,
+            (K_EDGE, K_FACE) => (first, second),
+            (K_FACE, K_EDGE) => (second, first),
+            _ => return false,
+        };
+        let line = self.brep(edge)
+            .and_then(|body| body.edges().get(eid(edge)))
+            .and_then(|edge| edge.curve.as_ref())
+            .map(SmCurve::kind);
+        let plane = self.brep(face)
+            .and_then(|body| body.faces().get(fid(face)))
+            .and_then(|face| face.surface.as_ref())
+            .map(Surface::kind);
+        let (Some(CurveKind::Line(line)), Some(SurfaceKind::Plane(plane))) = (line, plane) else {
+            return false;
+        };
+        line.canonical_unit().vector.dot(plane.evaluate_normal()).abs() > crate::math::EFF_ZERO
+    }
+}
+
 impl ProtoBrep<H> for ArenaPair<'_> {
-    fn record_face_intersection_edge(&mut self, faces: [H; 2], edge: H) -> crate::Result<()> {
-        use crate::geom::a_object::notify_constructed_pair;
-        use crate::geom::object::GenerationRole;
+    fn record_imprint_construction(
+        &mut self,
+        sources: &[Option<H>],
+        occurrence: H,
+        role: crate::geom::object::GenerationRole,
+    ) -> crate::Result<()> {
+        use crate::geom::a_object::notify_constructed_inputs;
 
         if !self.attributes.has_operation_history() {
             return Ok(());
         }
-        let sources = faces.map(|face| self.keys.object(face.b == 1, EntityRef::Face(fid(face))));
-        let target = self.keys.object(edge.b == 1, EntityRef::Edge(eid(edge)));
-        notify_constructed_pair(self.attributes, sources, target, GenerationRole::FaceIntersection)
+        if role == crate::geom::object::GenerationRole::IntersectionVertex {
+            let [Some(first), Some(second)] = sources else {
+                return Ok(());
+            };
+            if !self.has_unique_imprint_point([*first, *second]) {
+                return Ok(());
+            }
+        }
+        let reference = |handle: H| {
+            let entity = match handle.kind {
+                K_FACE => EntityRef::Face(fid(handle)),
+                K_EDGE => EntityRef::Edge(eid(handle)),
+                K_VERTEX => EntityRef::Vertex(vid(handle)),
+                _ => return None,
+            };
+            Some(self.keys.object(handle.b == 1, entity))
+        };
+        let Some(target) = reference(occurrence) else {
+            return Ok(());
+        };
+        let sources: Vec<_> = sources.iter().map(|source| source.and_then(reference)).collect();
+        notify_constructed_inputs(self.attributes, &sources, target, role)
     }
 
     /// `MergeIntoObject` on the operand the classification's object names, through

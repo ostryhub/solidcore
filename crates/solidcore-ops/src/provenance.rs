@@ -87,10 +87,10 @@ pub trait Provenance: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stati
         None
     }
 
-    /// A generated occurrence with two jointly required sources and an optional prior target.
-    fn constructed_pair(
+    /// A generated occurrence with jointly required sources and an optional prior target.
+    fn constructed_inputs(
         &self,
-        _sources: [Option<&Self>; 2],
+        _sources: &[Option<&Self>],
         _target: Option<&Self>,
         _role: GenerationRole,
     ) -> Option<Self> {
@@ -252,20 +252,20 @@ impl<P: Provenance> AttributeHandlers for Carried<P> {
         ))
     }
 
-    fn constructed_pair(
+    fn constructed_inputs(
         &self,
         view: &AttributeView<'_>,
-        inputs: [ObjectKey; 2],
+        inputs: &[Option<ObjectKey>],
         to: ObjectKey,
         role: GenerationRole,
     ) -> solidcore::Result<Vec<Placement>> {
-        let sources = inputs.map(|key| on::<P>(view, key).map(|(_, value)| value));
+        let sources: Vec<_> = inputs
+            .iter()
+            .map(|key| key.and_then(|key| on::<P>(view, key)).map(|(_, value)| value))
+            .collect();
+        let contributions: Vec<_> = sources.iter().map(Option::as_ref).collect();
         let target = on::<P>(view, to).map(|(_, value)| value);
-        let updated = self.0.constructed_pair(
-            sources.each_ref().map(Option::as_ref),
-            target.as_ref(),
-            role,
-        );
+        let updated = self.0.constructed_inputs(&contributions, target.as_ref(), role);
         Ok(place(view, to, updated))
     }
 
