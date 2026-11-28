@@ -18,6 +18,7 @@ mod merge;
 pub mod p1;
 pub mod p2;
 pub mod reach;
+mod sheet_wall_history;
 mod step_gaps;
 mod vertex;
 

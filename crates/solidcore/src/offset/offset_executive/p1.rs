@@ -1126,7 +1126,7 @@ impl OffsetExecutive {
         kernel: &mut Kernel,
         original_brep: &mut Brep,
         original: Option<EdgeuseId>,
-        notifications: Option<&mut NotifyState<'_>>,
+        notifications: Option<(&mut NotifyState<'_>, &dyn Fn(EntityRef) -> ObjectRef)>,
     ) -> Result<()> {
         let Some(original) = original else {
             return Ok(());
@@ -1150,7 +1150,7 @@ impl OffsetExecutive {
         // cpp:2819: m_pOffsetBrep->CreateFaceFromSurface(pNewSurface, natural domain)
         let domain = new_surface.natural_uv_domain_with_nurb(kernel)?;
         let new_face = match notifications {
-            Some(notifications) => {
+            Some((notifications, original_key)) => {
                 let key_of = notifications.key_of;
                 let this_face = |face: FaceId| key_of(EntityRef::Face(face));
                 notifications.with_kernel_env(kernel, |kernel, env| {
@@ -1160,13 +1160,26 @@ impl OffsetExecutive {
                         marks: &mut marks,
                         this_face: &this_face,
                     };
-                    crate::topology::brep::p8::create_face_from_surface(
+                    let wall = crate::topology::brep::p8::create_face_in_region_from_surface(
                         kernel,
                         offset_brep,
+                        None,
                         Some(new_surface),
                         &domain,
                         &mut fenv,
-                    )
+                    )?;
+                    if fenv.env.attributes.has_operation_history() {
+                        let (Some(source_edge), Some(offset_edge)) =
+                            (eu::edge(original_brep, original)?, eu::edge(offset_brep, offset)?)
+                        else {
+                            return Ok(wall.face);
+                        };
+                        super::sheet_wall_history::record(
+                            original_brep, source_edge, offset_brep, offset_edge,
+                            wall, original_key, fenv.env,
+                        )?;
+                    }
+                    Ok(wall.face)
                 })?
             }
             None => crate::topology::brep::sheet::face_on(

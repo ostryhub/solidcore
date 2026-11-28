@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::geom::object::GenerationRole;
 use crate::nurbs::b_spline_curve::p1::BSplineCurve;
 use crate::nurbs::b_spline_surface::p1::{BSplineSurface, SurfParamType};
-use crate::topology::{Brep, EdgeId, FaceId, brep::p8::FaceInRegion};
+use crate::topology::{brep::p8::FaceInRegion, Brep, EdgeId, FaceId};
 
 /// Receipt from the generated face domain to the actual ordered input curves.
 pub struct SkinPatchSource {
@@ -14,11 +14,11 @@ pub struct SkinPatchSource {
     pub face: FaceId,
     /// Flat positions in the primitive's ordered input profile curves.
     pub curves: Vec<usize>,
-    /// Actual natural edges at the first and last section when the patch reaches them.
+    /// Actual natural edges at the two bounding sections of the patch.
     pub rims: [Option<SkinRimSource>; 2],
 }
 
-/// A generated terminal rim of a witnessed side patch.
+/// A generated section boundary of a witnessed side patch.
 pub struct SkinRimSource {
     /// The actual trimmed side edge later stitched onto the planar cap.
     pub edge: EdgeId,
@@ -26,7 +26,7 @@ pub struct SkinRimSource {
     pub cap_edge: Option<EdgeId>,
     /// Position of its source profile curve in the primitive's input list.
     pub curve: usize,
-    /// The terminal section supplied by that input.
+    /// The section role supplied by that input.
     pub role: GenerationRole,
 }
 
@@ -65,7 +65,9 @@ impl SkinHistory {
             .collect();
         for patch in &mut self.patches {
             if let Some(rim) = patch.rims.get_mut(terminal).and_then(Option::as_mut) {
-                rim.cap_edge = by_side.get(&patch.face).copied();
+                if rim.role != GenerationRole::CrossSection {
+                    rim.cap_edge = by_side.get(&patch.face).copied();
+                }
             }
         }
     }
@@ -162,21 +164,19 @@ impl<'a> SkinPatchProjection<'a> {
                 role,
             })
         };
+        let first_role = if self.stations.first() == lengthwise.first() {
+            GenerationRole::FirstCap
+        } else {
+            GenerationRole::CrossSection
+        };
+        let last_role = if self.stations.last() == lengthwise.last() {
+            GenerationRole::LastCap
+        } else {
+            GenerationRole::CrossSection
+        };
         let rims = [
-            rim(
-                first,
-                (self.stations.first() == lengthwise.first())
-                    .then(|| curves.first().copied())
-                    .flatten(),
-                GenerationRole::FirstCap,
-            ),
-            rim(
-                last,
-                (self.stations.last() == lengthwise.last())
-                    .then(|| curves.last().copied())
-                    .flatten(),
-                GenerationRole::LastCap,
-            ),
+            rim(first, curves.first().copied(), first_role),
+            rim(last, curves.last().copied(), last_role),
         ];
         Ok(Some(SkinPatchSource { face, curves, rims }))
     }

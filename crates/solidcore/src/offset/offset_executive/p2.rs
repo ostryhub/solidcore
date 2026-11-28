@@ -698,7 +698,10 @@ impl OffsetExecutive {
                             kernel,
                             original,
                             Some(edgeuse),
-                            Some(&mut NotifyState::from_kernel_stores(&mut stores)),
+                            Some((
+                                &mut NotifyState::from_kernel_stores(&mut stores),
+                                notifications.original_key_of,
+                            )),
                         ))?;
                     }
                 }
@@ -1096,7 +1099,10 @@ impl OffsetExecutive {
                             kernel,
                             original,
                             Some(edgeuse),
-                            Some(&mut NotifyState::from_kernel_stores(&mut stores)),
+                            Some((
+                                &mut NotifyState::from_kernel_stores(&mut stores),
+                                notifications.original_key_of,
+                            )),
                         ))?;
                     }
                 }

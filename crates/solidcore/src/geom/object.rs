@@ -129,6 +129,8 @@ pub enum GenerationRole {
     FirstCap,
     /// The final cap of a sweep.
     LastCap,
+    /// The shared boundary at an intermediate section of a ruled loft.
+    CrossSection,
     /// The limiting occurrence selected to terminate a sweep.
     TerminatingLimit,
     /// A boundary built from the subtraction tool rather than continued from the stock.
@@ -151,6 +153,7 @@ impl GenerationRole {
             Self::Blend => "blend",
             Self::FirstCap => "first-cap",
             Self::LastCap => "last-cap",
+            Self::CrossSection => "cross-section",
             Self::TerminatingLimit => "terminating-limit",
             Self::DifferenceBoundary => "difference-boundary",
             Self::FaceIntersection => "face-intersection",
