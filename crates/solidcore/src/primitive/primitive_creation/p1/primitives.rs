@@ -53,8 +53,8 @@ use crate::error::{
 use crate::geom::axis2_placement::Axis2Placement;
 use crate::geom::extent2d::Extent2d;
 use crate::kernel::Kernel;
-use crate::math::Vec3;
-use crate::math::{EFF_ZERO, EFF_ZERO_DEG};
+use crate::math::{Point3, Vec3};
+use crate::math::{EFF_ZERO, EFF_ZERO_DEG, EFF_ZERO_SQRT};
 use crate::nurbs::b_spline_curve::p1::{BSplineCurve, NurbCircleParam};
 use crate::nurbs::b_spline_surface::p1::BSplineSurface;
 use crate::nurbs::b_spline_surface::p1::SurfParamType;
@@ -242,6 +242,58 @@ impl LinearSweepHistory<'_> {
             proven_rims.insert((source, role), rim);
         }
         self.record_longitudinal_edges(result, walls, &proven_rims)
+    }
+
+    /// A full-turn rim is the actual closed orbit of one selected profile corner.
+    pub(crate) fn record_rotational_rims(
+        &self,
+        result: &mut Brep,
+        walls: &BTreeMap<FaceId, EdgeId>,
+        origin: Point3,
+        axis: Vec3,
+    ) -> Result<()> {
+        use crate::curve::curve::CurveKind;
+        use crate::geom::geom_utility::p1::line_point_distance;
+        use crate::topology::{brep::p1, edge, vertex};
+
+        for rim in p1::edges(result, None)? {
+            let owners = edge::faces(result, rim, None)?;
+            let [first, last] = owners.as_slice() else {
+                continue;
+            };
+            let (Some(&first), Some(&last)) = (walls.get(first), walls.get(last)) else {
+                continue;
+            };
+            let Some(corner) = shared_vertex(self.source, first, last)? else {
+                continue;
+            };
+            let Some(curve) = edge::curve(result, rim)? else {
+                continue;
+            };
+            let CurveKind::Ellipse(circle) = curve.kind() else {
+                continue;
+            };
+            if !circle.is_circle() || !edge::is_closed(result, rim)? {
+                continue;
+            }
+            let point = vertex::point(self.source, corner)?;
+            let (radius, parameter) = line_point_distance(origin, axis, point);
+            let center = origin + axis * parameter;
+            let canonical = circle.canonical();
+            let tolerance = crate::geom::tol::scaled_zero2(&center, &point).max(EFF_ZERO);
+            let has_radius = radius > tolerance && (canonical.radius_x - radius).abs() <= tolerance;
+            let has_center = canonical.position.origin().distance(center) <= tolerance;
+            let has_axis = canonical.position.z_axis().cross(axis).length() <= EFF_ZERO_SQRT;
+            if has_radius && has_center && has_axis {
+                result.record_new_operation_history(
+                    self.source,
+                    crate::EntityRef::Vertex(corner),
+                    crate::EntityRef::Edge(rim),
+                    ConstructionHistory::Generated(GenerationRole::Side),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn record_open_wall(

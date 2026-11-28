@@ -39,6 +39,8 @@
 //! SolidCraft change, tangency-labs/smlib c8f6a31): the statuses upstream drops here
 //! are returned instead (`SER`).
 
+use std::collections::BTreeMap;
+
 use super::{construct::target, geometry::bspline, PrimitiveAccess};
 use crate::curve::curve::Curve;
 use crate::curve::curve::CurveKind;
@@ -536,6 +538,7 @@ impl PrimitiveCreation {
                 return Ok(());
             }
         }
+        let mut walls = BTreeMap::new();
         for (curve_index, slot) in curves.iter_mut().enumerate() {
             let curve = slot
                 .as_ref()
@@ -643,11 +646,20 @@ impl PrimitiveCreation {
                 a.with_primitive_brep(brep, |_, result| {
                     history.record_side(result, face, curve_index)
                 })?;
+                if let Some(source) = history.edges.get(curve_index) {
+                    walls.insert(face, source.edge);
+                }
             }
         }
         // fork c8f6a31 (WR-662): SER(pBrep->StitchAndOrient()).
         let p = a.kernel(brep)?.fixes.sweep_statuses_pass_on;
-        ignore_status(passed_on(a.stitch_and_orient(brep), p)?)?;
+        let stitched = ignored(passed_on(a.stitch_and_orient(brep), p)?)?;
+        if let (Some(()), Some(history)) = (stitched, history) {
+            let axis = axis.unitize()?;
+            a.with_primitive_brep(brep, |_, result| {
+                history.record_rotational_rims(result, &walls, axis_base, axis)
+            })?;
+        }
         // not upstream (WR-442, #478, opt-in): a closed shell inside another is its cavity
         if a.kernel(brep)?.fixes.revolve_nested_shells_as_cavities {
             a.with_brep_mut(brep, |k, b, _, env| {
