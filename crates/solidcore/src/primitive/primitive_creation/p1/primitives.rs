@@ -273,24 +273,33 @@ impl LinearSweepHistory<'_> {
                     && endpoints.contains(&Some(first))
                     && endpoints.contains(&Some(last))
                 {
+                    let witness = Some((occurrence, first, last));
                     corners
                         .entry(corner)
                         .and_modify(|known| {
-                            if *known != Some(occurrence) {
+                            if *known != witness {
                                 *known = None;
                             }
                         })
-                        .or_insert(Some(occurrence));
+                        .or_insert(witness);
                 }
             }
         }
-        for (corner, occurrence) in corners {
-            if let Some(occurrence) = occurrence {
+        for (corner, witness) in corners {
+            let Some((occurrence, first, last)) = witness else {
+                continue;
+            };
+            let source = crate::EntityRef::Vertex(corner);
+            for (target, role) in [
+                (crate::EntityRef::Edge(occurrence), GenerationRole::Side),
+                (crate::EntityRef::Vertex(first), GenerationRole::FirstCap),
+                (crate::EntityRef::Vertex(last), GenerationRole::LastCap),
+            ] {
                 result.record_new_operation_history(
                     self.source,
-                    crate::EntityRef::Vertex(corner),
-                    crate::EntityRef::Edge(occurrence),
-                    ConstructionHistory::Generated(GenerationRole::Side),
+                    source,
+                    target,
+                    ConstructionHistory::Generated(role),
                 )?;
             }
         }

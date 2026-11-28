@@ -710,6 +710,17 @@ impl TopologySweep {
             if s != t {
                 self.set_same(Some(v(t)), Some(v(nt)));
             }
+            // The paired edges come from the same ordered construction curve.
+            if s != t && ns != nt {
+                for (source, target) in [(s, ns), (t, nt)] {
+                    self.record_generation(
+                        a,
+                        (source.0, crate::EntityRef::Vertex(source.1)),
+                        (target.0, crate::EntityRef::Vertex(target.1)),
+                        GenerationRole::LastCap,
+                    )?;
+                }
+            }
         }
         self.map_vertex_loops(a, original, &built)?;
         self.set_same(Some(f(original)), Some(f(built.face)));
