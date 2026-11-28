@@ -36,7 +36,7 @@ use solidcore::sweep::api_brep::{
     create_rotational_sweep, create_rotational_sweep_with_history, CornerRefusal as KRefusal, LinearSweepCurveSource,
     LinearSweepHistory, OffsetCornerType, TaperExtrude,
 };
-use solidcore::sweep::api_surfaces::create_skin_primitive;
+use solidcore::sweep::api_surfaces::{create_skin_primitive, create_skin_primitive_with_history, SkinPatchSource};
 use solidcore::sweep::directed;
 use solidcore::sweep::extrude::{self as kextrude, Draft, ExtrudeTolerances};
 use solidcore::sweep::screw;
@@ -1194,7 +1194,7 @@ pub fn loft_with_section_options(
     loft_with_source_history(sections, degree, cap, wall, sources, &[])
 }
 
-/// Carries native cap and certified single-edge section wall correspondence through skinning.
+/// Carries native cap and single-edge section history through skinning.
 pub fn loft_with_source_history(
     sections: &[Vec<Curve>],
     degree: u32,
@@ -1202,6 +1202,19 @@ pub fn loft_with_source_history(
     wall: Option<LoftWall>,
     sources: [Option<(&Body, FaceId)>; 2],
     single_edges: &[(&Body, solidcore::EdgeId)],
+) -> Result<Body> {
+    let edges: Vec<_> = single_edges.iter().copied().map(Some).collect();
+    loft_with_ordered_source_history(sections, degree, cap, wall, sources, &edges)
+}
+
+/// Carries native cap and certified ordered input-edge correspondence through skinning.
+pub fn loft_with_ordered_source_history(
+    sections: &[Vec<Curve>],
+    degree: u32,
+    cap: bool,
+    wall: Option<LoftWall>,
+    sources: [Option<(&Body, FaceId)>; 2],
+    section_edges: &[Option<(&Body, solidcore::EdgeId)>],
 ) -> Result<Body> {
     use solidcore::geom::object::{ConstructionHistory, GenerationRole};
     use solidcore::EntityRef;
@@ -1233,7 +1246,52 @@ pub fn loft_with_source_history(
             counts.extend(sections.iter().map(Vec::len));
         }
         let refs: Vec<_> = curves.iter().map(Some).collect();
-        match create_skin_primitive(k, &counts, &refs, degree as usize, cap) {
+        let mut record = |brep: &mut Brep, patches: &[SkinPatchSource]| {
+            for patch in patches {
+                let selected = patch.curves
+                    .iter()
+                    .map(|&slot| section_edges.get(slot).copied().flatten())
+                    .collect::<Option<Vec<_>>>();
+                if let Some(selected) = selected.filter(|sources| {
+                    sources.iter().all(|(body, edge)| {
+                        body.lock()
+                            .find_attribute(
+                                EntityRef::Edge(*edge),
+                                solidcore::geom::attribute::ids::OPERATION_HISTORY,
+                            )
+                            .is_some()
+                    })
+                }) {
+                    for (body, edge) in selected {
+                        crate::provenance::record_generated_contribution(
+                            brep,
+                            &body.lock(),
+                            EntityRef::Edge(edge),
+                            EntityRef::Face(patch.face),
+                            GenerationRole::Side,
+                        )?;
+                    }
+                }
+                for rim in patch.rims.iter().flatten() {
+                    let Some((body, edge)) = section_edges.get(rim.curve).copied().flatten() else {
+                        continue;
+                    };
+                    let source = body.lock();
+                    for target in [Some(rim.edge), rim.cap_edge].into_iter().flatten() {
+                        crate::provenance::record_generated_contribution(
+                            brep,
+                            &source,
+                            EntityRef::Edge(edge),
+                            EntityRef::Edge(target),
+                            rim.role,
+                        )?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        let history = (wall.is_none() && section_edges.len() == refs.len()).then_some(&mut record as &mut _);
+        match create_skin_primitive_with_history(k, &counts, &refs, degree as usize, cap, history) {
             Ok(mut result) => {
                 for ((faces, source), role) in [
                     (&result.start_faces, sources[0]),
@@ -1260,7 +1318,7 @@ pub fn loft_with_source_history(
                 }
                 if wall.is_none() && sections.iter().all(|section| section.len() == 1) {
                     if let [side] = result.side_faces.as_slice() {
-                        for (body, edge) in single_edges {
+                        for (body, edge) in section_edges.iter().flatten() {
                             crate::provenance::record_generated_contribution(
                                 &mut result.brep,
                                 &body.lock(),

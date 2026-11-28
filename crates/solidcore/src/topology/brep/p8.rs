@@ -311,6 +311,18 @@ pub fn create_faces_from_surface(
     continuity: ContinuityType,
     fenv: &mut FaceBuildEnv<'_, '_>,
 ) -> Result<Vec<FaceId>> {
+    create_faces_from_surface_with_natural_edges(k, b, surface, uv_domain, continuity, fenv, None)
+}
+
+pub(crate) fn create_faces_from_surface_with_natural_edges(
+    k: &mut Kernel,
+    b: &mut Brep,
+    surface: Option<Surface>,
+    uv_domain: &Extent2d,
+    continuity: ContinuityType,
+    fenv: &mut FaceBuildEnv<'_, '_>,
+    mut trims: Option<&mut Vec<FaceInRegion>>,
+) -> Result<Vec<FaceId>> {
     let _ = uv_domain; // SM_REF1(crUVDomain)
     let surface = surface.ok_or_else(|| SolidError::null_pointer(OP))?;
     let mut new_faces = Vec::new();
@@ -362,6 +374,9 @@ pub fn create_faces_from_surface(
             let region = b.infinite_region();
             let made = create_face_in_region_from_surface(k, b, region, Some(srf), &dom, fenv)?;
             new_faces.push(made.face);
+            if let Some(trims) = trims.as_deref_mut() {
+                trims.push(made);
+            }
         }
         Ok(())
     })?;

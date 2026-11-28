@@ -25,11 +25,15 @@ mod access;
 mod construct;
 mod geometry;
 mod ruled;
+mod skin_history;
 mod sweeps;
 
 pub use super::p1::PrimitiveCreation;
 pub use access::PrimitiveAccess;
+pub(crate) use access::planar_faces_with_edge_owners;
 pub use construct::BlendPrimitiveOptions;
+pub(crate) use skin_history::SkinHistory;
+pub use skin_history::{SkinHistorySink, SkinPatchSource, SkinRimSource};
 pub use geometry::{prepare_curve_sweep, PreparedCurveSweep};
 pub use ruled::{ruled_surface_from_offset, OffsetRuleOptions};
 pub use sweeps::RepeatedSweepOptions;

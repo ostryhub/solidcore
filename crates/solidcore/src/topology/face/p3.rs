@@ -545,16 +545,36 @@ pub fn notify(
 /// edge loops); [`SolidError::InvalidInput`] when the loop counts exceed the curves or
 /// orientations returned (upstream reads past them).
 pub fn create_composites(k: &Kernel, b: &mut Brep, f: FaceId) -> Result<Vec<CompositeCurve>> {
+    create_composites_with_owners(k, b, f, None)
+}
+
+/// Build the same ordered face loops and, when requested, return each source edge use.
+pub(crate) fn create_composites_with_owners(
+    k: &Kernel,
+    b: &mut Brep,
+    f: FaceId,
+    mut owners: Option<&mut Vec<Vec<EdgeId>>>,
+) -> Result<Vec<CompositeCurve>> {
     // init output
     let mut composites = Vec::new();
 
     // Create List of Curves from Face Loops
-    let fc = face2::create_curves_from_face(k, b, f, OrientType::Same, true, false)?;
+    let mut ordered_edges = Vec::new();
+    let fc = face2::create_curves_from_face_with_owners(
+        k,
+        b,
+        f,
+        OrientType::Same,
+        true,
+        false,
+        owners.is_some().then_some(&mut ordered_edges),
+    )?;
     let mut curves = fc.curves_3d.unwrap_or_default().into_iter();
 
     // for every loop
     let mut count = 0usize;
     for &num_crv in &fc.curve_loops {
+        let first_curve = count;
         let mut senses = Vec::new();
         let mut loop_curves = Vec::new();
 
@@ -573,6 +593,11 @@ pub fn create_composites(k: &Kernel, b: &mut Brep, f: FaceId) -> Result<Vec<Comp
             // build Curve and Senses array
             loop_curves.push(curve);
             senses.push(orient != OrientType::Opposite);
+        }
+
+        if let Some(owners) = owners.as_deref_mut() {
+            let edges = ordered_edges.get(first_curve..count).unwrap_or_default();
+            owners.push(edges.to_vec());
         }
 
         // build CompositeCurve

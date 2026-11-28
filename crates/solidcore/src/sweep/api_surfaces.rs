@@ -148,6 +148,8 @@ fn copy_skin_primitive_curves(k: &Kernel, input_curves: &[Option<&Curve>]) -> Re
     Ok(curve_copies)
 }
 
+pub use crate::primitive::primitive_creation::p3::{SkinHistorySink, SkinPatchSource, SkinRimSource};
+
 /// A lofted solid (skin) through profiles of `curves_3d`, `curves_in_each_profile`
 /// curves each, of degree `degree` in the loft direction (1 linear, 2 quadratic,
 /// 3 cubic), capped at both ends with `cap_ends` (`SmApiCreateSkinPrimitive`). The
@@ -166,6 +168,18 @@ pub fn create_skin_primitive(
     degree: usize,
     cap_ends: bool,
 ) -> Result<SkinPrimitive> {
+    create_skin_primitive_with_history(k, curves_in_each_profile, curves_3d, degree, cap_ends, None)
+}
+
+/// Exposes actual constructed side patch uses before the legacy skin is stitched.
+pub fn create_skin_primitive_with_history(
+    k: &mut Kernel,
+    curves_in_each_profile: &[usize],
+    curves_3d: &[Option<&Curve>],
+    degree: usize,
+    cap_ends: bool,
+    history: Option<&mut SkinHistorySink<'_>>,
+) -> Result<SkinPrimitive> {
     validate_skin_primitive_inputs(curves_in_each_profile, curves_3d, degree)?;
 
     let curve_copies = copy_skin_primitive_curves(k, curves_3d)?;
@@ -176,7 +190,7 @@ pub fn create_skin_primitive(
         PrimitiveModel::build_new(k, |pc, model| {
             let (mut start, mut side, mut end) = (Vec::new(), Vec::new(), Vec::new());
             let mut transferred = Vec::new();
-            let status = pc.create_skin_primitive(
+            let status = pc.create_skin_primitive_with_history(
                 model,
                 PrimitiveModel::MAIN,
                 curves_in_each_profile,
@@ -188,6 +202,7 @@ pub fn create_skin_primitive(
                 &mut side,
                 &mut end,
                 &mut transferred,
+                history,
             );
             match status {
                 Err(e) if e.is_unported_or_cancelled() => return Err(e),

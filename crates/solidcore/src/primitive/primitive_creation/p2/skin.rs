@@ -22,6 +22,9 @@ use crate::error::{Result, SolidError};
 use crate::math::{max2, min2, BIG_DOUBLE, EFF_ZERO_DEG, EFF_ZERO_SQRT};
 use crate::nurbs::b_spline_surface::p1::SurfParamType;
 use crate::primitive::primitive_creation::p1::PrimitiveCreation;
+use crate::primitive::primitive_creation::p3::{
+    planar_faces_with_edge_owners, SkinHistory, SkinHistorySink,
+};
 use crate::sweep::topology_sweep::access::FaceRef;
 use crate::topology::{BrepId, FaceId};
 
@@ -54,6 +57,38 @@ impl PrimitiveCreation {
         end_faces: &mut Vec<FaceId>,
         transferred: &mut Vec<bool>,
     ) -> Result<()> {
+        self.create_skin_primitive_with_history(
+            a,
+            brep,
+            curves_in_each_profile,
+            curves,
+            approx_tol,
+            degree,
+            cap_ends,
+            start_faces,
+            side_faces,
+            end_faces,
+            transferred,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_skin_primitive_with_history(
+        &mut self,
+        a: &mut impl PrimitiveCreationAccess,
+        brep: BrepId,
+        curves_in_each_profile: &[usize],
+        curves: &mut [Option<Curve>],
+        approx_tol: f64,
+        degree: usize,
+        cap_ends: bool,
+        start_faces: &mut Vec<FaceId>,
+        side_faces: &mut Vec<FaceId>,
+        end_faces: &mut Vec<FaceId>,
+        transferred: &mut Vec<bool>,
+        history: Option<&mut SkinHistorySink<'_>>,
+    ) -> Result<()> {
         skin_primitive_internal(
             self,
             a,
@@ -65,6 +100,7 @@ impl PrimitiveCreation {
             cap_ends,
             [start_faces, side_faces, end_faces],
             transferred,
+            history,
         )
     }
 }
@@ -81,6 +117,7 @@ fn skin_primitive_internal(
     cap_ends: bool,
     [start_faces, side_faces, end_faces]: [&mut Vec<FaceId>; 3],
     transferred: &mut Vec<bool>,
+    history: Option<&mut SkinHistorySink<'_>>,
 ) -> Result<()> {
     // empty entity maps
     primitive.init_entity_maps();
@@ -126,6 +163,7 @@ fn skin_primitive_internal(
             cap_ends,
             [start_faces, side_faces, end_faces],
             transferred,
+            history,
         );
         a.delete_brep(scratch);
         result
@@ -148,8 +186,10 @@ fn skin_with_scratch(
     mut cap_ends: bool,
     [start_faces, side_faces, end_faces]: [&mut Vec<FaceId>; 3],
     transferred: &mut [bool],
+    history_sink: Option<&mut SkinHistorySink<'_>>,
 ) -> Result<()> {
     a.set_editing(scratch, true)?;
+    let mut history = history_sink.as_ref().map(|_| SkinHistory::default());
 
     let mut count = 0usize;
     let mut faces: Vec<FaceRef> = Vec::new();
@@ -181,7 +221,30 @@ fn skin_with_scratch(
                 .collect();
             let held: Vec<bool> = profile.iter().map(Option::is_some).collect();
             let infinite = a.infinite_region(scratch)?;
-            let status = a.planar_faces((scratch, infinite), &mut profile, tol, &mut profile_faces);
+            let status = if let Some(history) = &mut history {
+                let mut owners = Vec::new();
+                let status = planar_faces_with_edge_owners(
+                    a,
+                    (scratch, infinite),
+                    &mut profile,
+                    tol,
+                    &mut profile_faces,
+                    Some(&mut owners),
+                );
+                if status.is_ok() {
+                    for (index, owner) in range.clone().zip(owners) {
+                        if let Some(edge) = owner {
+                            history.source_curves
+                                .entry(edge)
+                                .and_modify(|source| *source = None)
+                                .or_insert(Some(index));
+                        }
+                    }
+                }
+                status
+            } else {
+                a.planar_faces((scratch, infinite), &mut profile, tol, &mut profile_faces)
+            };
 
             // A lower-level error can occur after one or more curves have already
             // transferred to lower-level topology: record those transfers.
@@ -287,7 +350,16 @@ fn skin_with_scratch(
     }
 
     // loft the loops on a sequence of faces or a sequence of loft curves
-    primitive.create_skin_from_faces(a, brep, &faces, &nurbs, approx_tol, degree, side_faces)?;
+    primitive.create_skin_from_faces_with_history(
+        a,
+        brep,
+        &faces,
+        &nurbs,
+        approx_tol,
+        degree,
+        side_faces,
+        history.as_mut(),
+    )?;
 
     // When asked - create start and stop cap faces
     if cap_ends {
@@ -345,6 +417,9 @@ fn skin_with_scratch(
 
         let mut start_curves = Vec::new();
         let mut end_curves = Vec::new();
+        let mut start_sides = Vec::new();
+        let mut end_sides = Vec::new();
+        let record_rims = history.as_ref().is_some_and(|history| !history.patches.is_empty());
         for &face in side_faces.iter() {
             let surface = crate::topology::face::p2::surface(a.brep(brep)?, face)?
                 .ok_or_else(|| SolidError::primitive_missing(OP, "the side face's surface"))?;
@@ -361,6 +436,9 @@ fn skin_with_scratch(
                     )?
                     .curve;
                 start_curves.push(Some(curve));
+                if record_rims {
+                    start_sides.push(face);
+                }
             }
             if (domain.max().x - skin_u_max).abs() <= EFF_ZERO_SQRT {
                 let curve = surface
@@ -374,6 +452,9 @@ fn skin_with_scratch(
                     )?
                     .curve;
                 end_curves.push(Some(curve));
+                if record_rims {
+                    end_sides.push(face);
+                }
             }
         }
         if start_curves.is_empty() || end_curves.is_empty() {
@@ -384,8 +465,24 @@ fn skin_with_scratch(
         }
 
         // from list of all top and bottom curves - create needed planar cap faces
-        a.planar_faces((brep, region), &mut start_curves, approx_tol, start_faces)?;
-        a.planar_faces((brep, region), &mut end_curves, approx_tol, end_faces)?;
+        for (terminal, (mut curves, sides, faces)) in [
+            (start_curves, start_sides, start_faces),
+            (end_curves, end_sides, end_faces),
+        ].into_iter().enumerate() {
+            if let Some(history) = history.as_mut().filter(|_| record_rims) {
+                let mut owners = Vec::new();
+                planar_faces_with_edge_owners(
+                    a, (brep, region), &mut curves, approx_tol, faces, Some(&mut owners),
+                )?;
+                history.pair_cap_rims(terminal, sides, owners);
+            } else {
+                a.planar_faces((brep, region), &mut curves, approx_tol, faces)?;
+            }
+        }
+    }
+
+    if let (Some(history), Some(sink)) = (history, history_sink) {
+        a.with_primitive_brep(brep, |_, model| sink(model, &history.patches))?;
     }
 
     // stitch all the faces into a solid

@@ -108,19 +108,7 @@ pub trait PrimitiveAccess: SweepAccess {
         domain: Extent2d,
         faces: &mut Vec<FaceId>,
     ) -> Result<()> {
-        faces.clear();
-        let made = with_face_env(self, brep, |kernel, model, fenv| {
-            crate::topology::brep::p8::create_faces_from_surface(
-                kernel,
-                model,
-                Some(surface),
-                &domain,
-                ContinuityType::G1,
-                fenv,
-            )
-        })?;
-        faces.extend(made);
-        Ok(())
+        surface_faces_with_natural_edges(self, brep, surface, domain, faces, None)
     }
     /// Create a face, retaining the output slot on failure
     /// (`SmBrep::CreateFaceFromSurface`).
@@ -188,9 +176,7 @@ pub trait PrimitiveAccess: SweepAccess {
     }
     /// Create composites for all loops of an input face.
     fn face_composites(&mut self, face: FaceRef) -> Result<Vec<CompositeCurve>> {
-        self.with_brep_mut(face.0, |kernel, model, _, _| {
-            crate::topology::face::p3::create_composites(kernel, model, face.1)
-        })
+        face_composites_with_owners(self, face, None)
     }
     /// Face's normal bounding box for the rotational axis check.
     fn primitive_face_box(&mut self, face: FaceRef) -> Result<Extent3d> {
@@ -234,7 +220,7 @@ pub trait PrimitiveAccess: SweepAccess {
 }
 
 /// The planar face constructor and, when requested, its actual input edge owners.
-pub(super) fn planar_faces_with_edge_owners(
+pub(crate) fn planar_faces_with_edge_owners(
     access: &mut (impl SweepAccess + ?Sized),
     region: RegionRef,
     curves: &mut Vec<Option<Curve>>,
@@ -260,6 +246,34 @@ pub(super) fn planar_faces_with_edge_owners(
         *slot = None;
     }
     Ok(())
+}
+
+pub(super) fn surface_faces_with_natural_edges(
+    access: &mut (impl SweepAccess + ?Sized),
+    brep: BrepId,
+    surface: Surface,
+    domain: Extent2d,
+    faces: &mut Vec<FaceId>,
+    trims: Option<&mut Vec<crate::topology::brep::p8::FaceInRegion>>,
+) -> Result<()> {
+    faces.clear();
+    let made = with_face_env(access, brep, |kernel, model, fenv| {
+        crate::topology::brep::p8::create_faces_from_surface_with_natural_edges(
+            kernel, model, Some(surface), &domain, ContinuityType::G1, fenv, trims,
+        )
+    })?;
+    faces.extend(made);
+    Ok(())
+}
+
+pub(super) fn face_composites_with_owners(
+    access: &mut (impl SweepAccess + ?Sized),
+    face: FaceRef,
+    owners: Option<&mut Vec<Vec<EdgeId>>>,
+) -> Result<Vec<CompositeCurve>> {
+    access.with_brep_mut(face.0, |kernel, model, _, _| {
+        crate::topology::face::p3::create_composites_with_owners(kernel, model, face.1, owners)
+    })
 }
 
 /// Run `body` on `brep` with the face-construction environment of

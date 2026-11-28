@@ -31,7 +31,9 @@
 //! are returned instead (`SER`).
 
 use super::{
+    access::{face_composites_with_owners, surface_faces_with_natural_edges},
     geometry::{prepare_curve_sweep, GeometryHandle, PreparedCurveSweep},
+    skin_history::{SkinHistory, SkinPatchProjection},
     PrimitiveAccess,
 };
 use crate::curve::composite_curve::CompositeCurve;
@@ -221,9 +223,27 @@ impl PrimitiveCreation {
         degree: usize,
         new_faces: &mut Vec<FaceId>,
     ) -> Result<()> {
+        self.create_skin_from_faces_with_history(
+            a, brep, faces, profiles, approx_tol, degree, new_faces, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_skin_from_faces_with_history(
+        &mut self,
+        a: &mut impl PrimitiveAccess,
+        brep: BrepId,
+        faces: &[FaceRef],
+        profiles: &[BSplineCurve],
+        approx_tol: f64,
+        degree: usize,
+        new_faces: &mut Vec<FaceId>,
+        mut history: Option<&mut SkinHistory>,
+    ) -> Result<()> {
         self.init_entity_maps();
         new_faces.clear();
         let _ = target(self, brep)?;
+        let mut section_uses = Vec::new();
         let mut skin_curves = Vec::new();
         let mut layers = Vec::new();
         let mut layer_count = 0;
@@ -235,7 +255,19 @@ impl PrimitiveCreation {
                 Side::Left,
                 Side::Left,
             )?;
-            let composites = a.face_composites(face)?;
+            let composites = if let Some(history) = &history {
+                let mut ordered = Vec::new();
+                let composites = face_composites_with_owners(a, face, Some(&mut ordered))?;
+                section_uses.extend(ordered.into_iter().map(|edges| {
+                    edges
+                        .into_iter()
+                        .map(|edge| history.source_curves.get(&edge).copied().flatten())
+                        .collect::<Option<Vec<_>>>()
+                }));
+                composites
+            } else {
+                a.face_composites(face)?
+            };
             if i == 0 {
                 layer_count = composites.len();
             } else if layer_count != composites.len() {
@@ -272,15 +304,39 @@ impl PrimitiveCreation {
                     ..Default::default()
                 },
             )?;
+            let proof = if history.is_some() && section_uses.len() == layers.len() {
+                let sources = section_uses.iter().zip(&layers)
+                    .filter(|(_, owner)| **owner == layer)
+                    .map(|(section, _)| section.as_deref())
+                    .collect::<Option<Vec<_>>>();
+                sources.and_then(|sources| {
+                    SkinPatchProjection::from_linear_sections(&surface, &curves, sources)
+                })
+            } else {
+                None
+            };
             let surface = Surface::from(surface);
             // (a B-spline surface just made: never lazy)
             let domain = surface.natural_uv_domain_if_built();
             // fork c8f6a31 (WR-662): SER(CreateFacesFromSurface(..)).
             let p = a.kernel(brep)?.fixes.sweep_statuses_pass_on;
-            ignore_status(passed_on(
-                a.surface_faces(brep, surface, domain, &mut made),
-                p,
-            )?)?;
+            let mut trims = Vec::new();
+            let status = if proof.is_some() {
+                surface_faces_with_natural_edges(
+                    a, brep, surface, domain, &mut made, Some(&mut trims),
+                )
+            } else {
+                a.surface_faces(brep, surface, domain, &mut made)
+            };
+            ignore_status(passed_on(status, p)?)?;
+            if let (Some(proof), Some(history)) = (proof, history.as_deref_mut()) {
+                let model = a.brep(brep)?;
+                for trim in trims {
+                    if let Some(patch) = proof.patch(model, trim)? {
+                        history.patches.push(patch);
+                    }
+                }
+            }
             new_faces.extend_from_slice(&made);
         }
         Ok(())
