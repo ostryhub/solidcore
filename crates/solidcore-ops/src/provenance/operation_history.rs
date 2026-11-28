@@ -3,7 +3,7 @@
 mod surface_edit_topology;
 pub(crate) use surface_edit_topology::record_offset_topology;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -472,7 +472,7 @@ pub(crate) fn record_generated_contribution(
 impl Body {
     /// Certifies the retained incidences of a result with exact displaced planar face owners.
     /// Both bodies must belong to the same modelling command.
-    pub fn certify_planar_topology_from(&self, source: &Body) -> crate::Result<bool> {
+    pub fn certify_planar_topology_from(&self, source: &Body) -> Result<bool> {
         use crate::session::{require_finished, run_on};
 
         if core::ptr::eq(self, source) {
@@ -497,6 +497,18 @@ impl Body {
 
     /// Adds the selected limit to the unique native last-cap witness of a stopped sweep.
     pub fn register_sweep_limit(&self, limit: &Body, limit_face_index: usize) -> Result<()> {
+        self.register_radial_sweep_limit(limit, limit_face_index, true)
+    }
+
+    /// Adds the chosen radial limit to the actual terminal cap, rims and corners.
+    pub fn register_radial_sweep_limit(
+        &self,
+        limit: &Body,
+        limit_face_index: usize,
+        capped: bool,
+    ) -> Result<()> {
+        use solidcore::topology::face;
+
         let Some(limit_order) = limit.inspection_order()? else {
             return Err(crate::Error::Argument);
         };
@@ -505,36 +517,74 @@ impl Body {
         else {
             return Ok(());
         };
+        if limit_tag.ambiguous || limit_tag.incomplete {
+            return Ok(());
+        }
+        let Some(contribution) = limit_tag.constructed(
+            ConstructionHistory::Generated(GenerationRole::TerminatingLimit),
+            None,
+        ) else {
+            return Ok(());
+        };
         let Some(order) = self.inspection_order()? else {
             return Ok(());
         };
         let provenance = self.read_provenance::<HistoryTag>(&order)?;
-        let mut caps = provenance
-            .faces
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, tag)| {
-                let tag = tag?;
-                tag.links
-                    .iter()
-                    .any(|link| {
-                        link.continues
-                            && link.relation == HistoryRelation::Generated(GenerationRole::LastCap)
-                    })
-                    .then_some((index, tag))
-            });
-        let Some((index, mut cap)) = caps.next() else {
-            return Ok(());
+        let last_cap = |tag: &HistoryTag| {
+            !tag.incomplete
+                && !tag.ambiguous
+                && tag.links.iter().any(|link| {
+                    link.continues
+                        && link.relation == HistoryRelation::Generated(GenerationRole::LastCap)
+                })
         };
-        if caps.next().is_some() || limit_tag.ambiguous || limit_tag.incomplete {
-            return Ok(());
+        let mut updates = Vec::new();
+        let boundary = if capped {
+            let mut caps = provenance
+                .faces
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, tag)| tag.filter(&last_cap).map(|tag| (index, tag)));
+            let Some((index, mut tag)) = caps.next() else {
+                return Ok(());
+            };
+            if caps.next().is_some() {
+                return Ok(());
+            }
+            let cap = order.faces[index];
+            let result = self.lock();
+            let edges = face::p4::edges(&result, cap, None, false, None)
+                .map_err(crate::error::status)?
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            let vertices = face::p4::vertices(&result, cap, None, false, None)
+                .map_err(crate::error::status)?
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            tag.append(&contribution);
+            updates.push((Entity::Face, index, Some(tag)));
+            Some((edges, vertices))
+        } else {
+            None
+        };
+        for (index, tag) in provenance.edges.into_iter().enumerate() {
+            if boundary.as_ref().is_none_or(|(edges, _)| edges.contains(&order.edges[index])) {
+                if let Some(mut tag) = tag.filter(&last_cap) {
+                    tag.append(&contribution);
+                    updates.push((Entity::Edge, index, Some(tag)));
+                }
+            }
         }
-        if let Some(contribution) = limit_tag.constructed(
-            ConstructionHistory::Generated(GenerationRole::TerminatingLimit),
-            None,
-        ) {
-            cap.append(&contribution);
-            self.replace_provenance(&order, vec![(Entity::Face, index, Some(cap))])?;
+        for (index, tag) in provenance.vertices.into_iter().enumerate() {
+            if boundary.as_ref().is_none_or(|(_, vertices)| vertices.contains(&order.vertices[index])) {
+                if let Some(mut tag) = tag.filter(&last_cap) {
+                    tag.append(&contribution);
+                    updates.push((Entity::Vertex, index, Some(tag)));
+                }
+            }
+        }
+        if !updates.is_empty() {
+            self.replace_provenance(&order, updates)?;
         }
         Ok(())
     }
