@@ -1,4 +1,4 @@
-//! Boundaries where an actual shell opening meets retained and displaced planar faces.
+//! Boundaries witnessed by the retained and displaced face owners of an open shell.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,9 +25,9 @@ struct ShellFace {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Opening {
-    face: FaceId,
-    layer: Layer,
+enum Boundary {
+    Retained,
+    DisplacedOpening(FaceId),
 }
 
 pub(crate) fn record_opening_boundaries(
@@ -79,33 +79,32 @@ pub(crate) fn record_opening_boundaries(
         let (Some(&left), Some(&right)) = (supports.get(left), supports.get(right)) else {
             continue;
         };
-        let opens =
-            |face: ShellFace| face.layer == Layer::Retained && selected.contains(&face.source);
-        let (opening, support) = match (opens(left), opens(right)) {
-            (true, false) => (left, right),
-            (false, true) => (right, left),
+        let boundary = match (left.layer, right.layer) {
+            (Layer::Retained, Layer::Retained) => Boundary::Retained,
+            (Layer::Retained, Layer::Displaced) if selected.contains(&left.source) => {
+                Boundary::DisplacedOpening(left.source)
+            }
+            (Layer::Displaced, Layer::Retained) if selected.contains(&right.source) => {
+                Boundary::DisplacedOpening(right.source)
+            }
             _ => continue,
         };
         let pair = [left.source.min(right.source), left.source.max(right.source)];
         let Some(&original) = source_edges.get(&pair) else {
             continue;
         };
-        let opening = Opening {
-            face: opening.source,
-            layer: support.layer,
-        };
-        rims.push(((opening, original), occurrence));
+        rims.push(((boundary, original), occurrence));
     }
 
-    let mut junctions = BTreeMap::<(Opening, VertexId), BTreeSet<EdgeId>>::new();
-    for ((opening, original), occurrence) in unique_owners(rims) {
+    let mut junctions = BTreeMap::<(Boundary, VertexId), BTreeSet<EdgeId>>::new();
+    for ((boundary, original), occurrence) in unique_owners(rims) {
         let Some(occurrence) = occurrence else {
             continue;
         };
         record_boundary(
             source,
             result,
-            opening,
+            boundary,
             EntityRef::Edge(original),
             EntityRef::Edge(occurrence),
         )?;
@@ -114,32 +113,41 @@ pub(crate) fn record_opening_boundaries(
             .flatten()
         {
             junctions
-                .entry((opening, vertex))
+                .entry((boundary, vertex))
                 .or_default()
                 .insert(original);
         }
     }
     let mut corners = Vec::new();
-    for ((opening, vertex), edges) in junctions {
-        let mut edges = edges.into_iter();
-        let (Some(first), Some(last), None) = (edges.next(), edges.next(), edges.next()) else {
+    for ((boundary, vertex), edges) in junctions {
+        // All incident edges in this layer must meet at the same original vertex.
+        // A displaced opening needs both of its original perimeter edges.
+        if edges.len() < 2
+            || (matches!(boundary, Boundary::DisplacedOpening(_)) && edges.len() != 2)
+        {
             continue;
-        };
-        let last = edge::vertices(source, last, None)?;
-        let mut shared = edge::vertices(source, first, None)?
-            .into_iter()
-            .flatten()
-            .filter(|vertex| last.contains(&Some(*vertex)));
-        if let (Some(original), None) = (shared.next(), shared.next()) {
-            corners.push(((opening, original), vertex));
+        }
+        let mut shared: Option<BTreeSet<_>> = None;
+        for occurrence in edges {
+            let ends = edge::vertices(source, occurrence, None)?;
+            match &mut shared {
+                Some(vertices) => vertices.retain(|vertex| ends.contains(&Some(*vertex))),
+                None => shared = Some(ends.into_iter().flatten().collect()),
+            }
+        }
+        if let Some(shared) = shared {
+            let mut originals = shared.into_iter();
+            if let (Some(original), None) = (originals.next(), originals.next()) {
+                corners.push(((boundary, original), vertex));
+            }
         }
     }
-    for ((opening, original), vertex) in unique_owners(corners) {
+    for ((boundary, original), vertex) in unique_owners(corners) {
         if let Some(vertex) = vertex {
             record_boundary(
                 source,
                 result,
-                opening,
+                boundary,
                 EntityRef::Vertex(original),
                 EntityRef::Vertex(vertex),
             )?;
@@ -151,17 +159,14 @@ pub(crate) fn record_opening_boundaries(
 fn record_boundary(
     source: &Brep,
     result: &mut Brep,
-    opening: Opening,
+    boundary: Boundary,
     original: EntityRef,
     target: EntityRef,
 ) -> Result<()> {
-    match opening.layer {
-        Layer::Retained => continue_occurrence(source, original, result, target),
-        Layer::Displaced => generate_offset(
-            source,
-            [original, EntityRef::Face(opening.face)],
-            result,
-            target,
-        ),
+    match boundary {
+        Boundary::Retained => continue_occurrence(source, original, result, target),
+        Boundary::DisplacedOpening(face) => {
+            generate_offset(source, [original, EntityRef::Face(face)], result, target)
+        }
     }
 }
