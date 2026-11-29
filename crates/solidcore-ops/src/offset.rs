@@ -442,6 +442,9 @@ pub fn shelled(body: &Body, order: &Order, open: &[usize], options: ShellOptions
         if !faces.is_empty() && shell.attribute_store().has_operation_history() {
             crate::provenance::record_opening_boundaries(source, &mut shell, &faces)?;
         }
+        if shell.attribute_store().has_operation_history() {
+            crate::provenance::record_face_junctions(kernel, &mut shell, crate::provenance::SHELL_JUNCTIONS)?;
+        }
         Ok(Ok(Body::new(shell)))
     })?
 }

@@ -1175,7 +1175,7 @@ fn done(k: &mut Kernel, b: &mut Brep, expect: Expect) -> solidcore::Result<Resul
         Ok(r) => {
             *b = r;
             if b.attribute_store().has_operation_history() {
-                crate::provenance::record_blend_junctions(k, b)?;
+                crate::provenance::record_face_junctions(k, b, crate::provenance::BLEND_JUNCTIONS)?;
             }
             Ok(())
         }

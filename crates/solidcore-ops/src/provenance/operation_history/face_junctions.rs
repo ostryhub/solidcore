@@ -1,5 +1,6 @@
-//! Face-incidence certificate for blend junctions: mitre seams between neighbouring blend
-//! patches, vertex-blend boundary arcs and the vertices joining them.
+//! Face-incidence certificate for junctions between generated patches: blend mitre seams and
+//! vertex-blend boundary arcs, or the seams between the walls and corner caps of a rounded Shell,
+//! and the vertices joining them.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +11,31 @@ use super::surface_edit_topology::{unique_origin, unique_owners};
 use super::{CarriedLink, ConstructionHistory, Entity, GenerationRole, HistoryRelation, HistoryTag};
 use crate::provenance::{attach, read};
 
+/// Which `Generated` roles make a result face a generated patch, and the roles a junction takes.
+#[derive(Clone, Copy)]
+pub(crate) struct FaceJunctionPolicy {
+    generated: &'static [GenerationRole],
+    corner: GenerationRole,
+    patch: GenerationRole,
+    stage: &'static str,
+}
+
+/// Blend patches and the corner patches of a vertex blend.
+pub(crate) const BLEND_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
+    generated: &[GenerationRole::Blend, GenerationRole::Corner],
+    corner: GenerationRole::Corner,
+    patch: GenerationRole::Blend,
+    stage: "blend_junction_history",
+};
+
+/// The walls and corner caps a rounded Shell constructs.
+pub(crate) const SHELL_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
+    generated: &[GenerationRole::Side, GenerationRole::Corner],
+    corner: GenerationRole::Corner,
+    patch: GenerationRole::Side,
+    stage: "shell_junction_history",
+};
+
 /// What a result face proves about where it came from.
 enum FaceSource {
     /// A blend or corner patch, with the operand edges and vertices that generated it.
@@ -18,11 +44,15 @@ enum FaceSource {
     Retained(HistoryTag),
 }
 
-pub(crate) fn record_blend_junctions(kernel: &solidcore::Kernel, result: &mut Brep) -> Result<()> {
+pub(crate) fn record_face_junctions(
+    kernel: &solidcore::Kernel,
+    result: &mut Brep,
+    policy: FaceJunctionPolicy,
+) -> Result<()> {
     let mut sources = BTreeMap::new();
     for face in p1::faces(result, None)? {
-        kernel.check_cancelled("blend_junction_history")?;
-        if let Some(source) = face_source(result, face) {
+        kernel.check_cancelled(policy.stage)?;
+        if let Some(source) = face_source(result, face, policy) {
             sources.insert(face, source);
         }
     }
@@ -38,13 +68,13 @@ pub(crate) fn record_blend_junctions(kernel: &solidcore::Kernel, result: &mut Br
             .filter_map(|(current, pair)| pair.map(|pair| (pair, *current))),
     );
     for (current, pair) in edge_faces {
-        kernel.check_cancelled("blend_junction_history")?;
+        kernel.check_cancelled(policy.stage)?;
         let Some(pair) = pair else { continue };
         let is_unique_owner = owners.get(&pair).is_some_and(|owner| *owner == Some(current));
         if !is_unique_owner || has_evidence(result, EntityRef::Edge(current)) {
             continue;
         }
-        if let Some(tag) = junction_tag(&sources, &pair) {
+        if let Some(tag) = junction_tag(&sources, &pair, policy) {
             attachments.push((EntityRef::Edge(current), tag));
         }
     }
@@ -62,12 +92,12 @@ pub(crate) fn record_blend_junctions(kernel: &solidcore::Kernel, result: &mut Br
             .map(|(current, faces)| (faces.clone(), *current)),
     );
     for (current, faces) in vertex_faces {
-        kernel.check_cancelled("blend_junction_history")?;
+        kernel.check_cancelled(policy.stage)?;
         let is_unique_owner = owners.get(&faces).is_some_and(|owner| *owner == Some(current));
         if faces.len() < 3 || !is_unique_owner || has_evidence(result, EntityRef::Vertex(current)) {
             continue;
         }
-        if let Some(tag) = junction_tag(&sources, &faces) {
+        if let Some(tag) = junction_tag(&sources, &faces, policy) {
             attachments.push((EntityRef::Vertex(current), tag));
         }
     }
@@ -89,16 +119,13 @@ fn has_evidence(body: &Brep, occurrence: EntityRef) -> bool {
     read::<HistoryTag>(body, occurrence).is_some_and(|tag| !tag.links.is_empty())
 }
 
-fn face_source(body: &Brep, face: FaceId) -> Option<FaceSource> {
+fn face_source(body: &Brep, face: FaceId, policy: FaceJunctionPolicy) -> Option<FaceSource> {
     let tag = read::<HistoryTag>(body, EntityRef::Face(face))?;
     if tag.incomplete || tag.ambiguous || tag.links.is_empty() {
         return None;
     }
     let generated = tag.links.iter().all(|link| {
-        matches!(
-            link.relation,
-            HistoryRelation::Generated(GenerationRole::Blend | GenerationRole::Corner)
-        )
+        matches!(link.relation, HistoryRelation::Generated(role) if policy.generated.contains(&role))
     });
     if generated {
         return Some(FaceSource::Generated(tag.links));
@@ -114,6 +141,7 @@ fn face_source(body: &Brep, face: FaceId) -> Option<FaceSource> {
 fn junction_tag(
     sources: &BTreeMap<FaceId, FaceSource>,
     faces: &[FaceId],
+    policy: FaceJunctionPolicy,
 ) -> Option<HistoryTag> {
     let mut tag = HistoryTag::default();
     let mut any_generated = false;
@@ -123,7 +151,7 @@ fn junction_tag(
             any_generated = true;
             has_corner |= links
                 .iter()
-                .any(|link| link.relation == HistoryRelation::Generated(GenerationRole::Corner));
+                .any(|link| link.relation == HistoryRelation::Generated(policy.corner));
             tag.links.extend(links.iter().cloned());
         }
     }
@@ -131,7 +159,7 @@ fn junction_tag(
         return None;
     }
     // The stock support joins as a contributor with the same role, as the rail proof records it.
-    let role = if has_corner { GenerationRole::Corner } else { GenerationRole::Blend };
+    let role = if has_corner { policy.corner } else { policy.patch };
     for face in faces {
         if let FaceSource::Retained(support) = sources.get(face)? {
             let mut support = support.clone();
