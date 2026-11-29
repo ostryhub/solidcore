@@ -1345,7 +1345,7 @@ pub fn loft_with_ordered_source_history(
                     let source_edges = &section_edges[start..start + section.len()];
                     let sources = match made.curves.as_slice() {
                         [profile] => circular_loft_sources(profile, &offset, source_edges[0]).map(Vec::from),
-                        profile if !wall.rounded => {
+                        profile if !wall.rounded || wall.offset < 0.0 => {
                             match planar_loft_sources(k, profile, &offset, source_edges, wall.offset) {
                                 Ok(sources) => sources,
                                 Err(error @ SolidError::Cancelled { .. }) => return Err(error),
@@ -1443,6 +1443,9 @@ pub fn loft_with_ordered_source_history(
                             )?;
                         }
                     }
+                }
+                if result.brep.attribute_store().has_operation_history() {
+                    crate::provenance::record_face_junctions(k, &mut result.brep, crate::provenance::LOFT_JUNCTIONS)?;
                 }
                 finish(
                     k,

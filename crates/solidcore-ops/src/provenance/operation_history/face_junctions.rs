@@ -36,6 +36,14 @@ pub(crate) const SHELL_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
     stage: "shell_junction_history",
 };
 
+/// The wall patches a Loft skins between its sections, and its caps.
+pub(crate) const LOFT_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
+    generated: &[GenerationRole::Side, GenerationRole::FirstCap, GenerationRole::LastCap],
+    corner: GenerationRole::Corner,
+    patch: GenerationRole::Side,
+    stage: "loft_junction_history",
+};
+
 /// What a result face proves about where it came from.
 enum FaceSource {
     /// A blend or corner patch, with the operand edges and vertices that generated it.
