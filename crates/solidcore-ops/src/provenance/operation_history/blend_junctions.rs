@@ -7,15 +7,15 @@ use solidcore::topology::{Brep, FaceId, brep::p1, edge, vertex};
 use solidcore::{EntityRef, Result, SolidError};
 
 use super::surface_edit_topology::{unique_origin, unique_owners};
-use super::{CarriedLink, Entity, GenerationRole, HistoryRelation, HistoryTag};
+use super::{CarriedLink, ConstructionHistory, Entity, GenerationRole, HistoryRelation, HistoryTag};
 use crate::provenance::{attach, read};
 
 /// What a result face proves about where it came from.
 enum FaceSource {
     /// A blend or corner patch, with the operand edges and vertices that generated it.
     Generated(Vec<CarriedLink>),
-    /// A stock face with one certified origin.
-    Retained,
+    /// A stock face with one certified origin link, kept as read from its tag.
+    Retained(HistoryTag),
 }
 
 pub(crate) fn record_blend_junctions(kernel: &solidcore::Kernel, result: &mut Brep) -> Result<()> {
@@ -103,7 +103,10 @@ fn face_source(body: &Brep, face: FaceId) -> Option<FaceSource> {
     if generated {
         return Some(FaceSource::Generated(tag.links));
     }
-    unique_origin(body, EntityRef::Face(face), Entity::Face, None).map(|_| FaceSource::Retained)
+    let has_single_link = tag.links.len() == 1;
+    let has_certified_origin =
+        unique_origin(body, EntityRef::Face(face), Entity::Face, None).is_some();
+    (has_single_link && has_certified_origin).then_some(FaceSource::Retained(tag))
 }
 
 /// The union of the generated sources of `faces`, when every face has a source and at least one
@@ -114,17 +117,27 @@ fn junction_tag(
 ) -> Option<HistoryTag> {
     let mut tag = HistoryTag::default();
     let mut any_generated = false;
+    let mut has_corner = false;
     for face in faces {
-        match sources.get(face)? {
-            FaceSource::Generated(links) => {
-                any_generated = true;
-                tag.links.extend(links.iter().cloned());
-            }
-            FaceSource::Retained => {}
+        if let FaceSource::Generated(links) = sources.get(face)? {
+            any_generated = true;
+            has_corner |= links
+                .iter()
+                .any(|link| link.relation == HistoryRelation::Generated(GenerationRole::Corner));
+            tag.links.extend(links.iter().cloned());
         }
     }
     if !any_generated {
         return None;
+    }
+    // The stock support joins as a contributor with the same role, as the rail proof records it.
+    let role = if has_corner { GenerationRole::Corner } else { GenerationRole::Blend };
+    for face in faces {
+        if let FaceSource::Retained(support) = sources.get(face)? {
+            let mut support = support.clone();
+            support.apply(ConstructionHistory::Generated(role));
+            tag.append(&support);
+        }
     }
     tag.links.sort_unstable();
     tag.links.dedup();
