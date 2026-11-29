@@ -1101,6 +1101,8 @@ pub fn chamfer_corner_edge_geom(
         let line = Curve::from(Line::create_line_segment(3, p, q, None)?);
         let ivl = line.natural_interval();
         let span = [ivl.min(), ivl.max()];
+        // Set the curve first: `set_edge_curve` clears edge-use UV curves.
+        set_edge_curve(pseudo.brep_mut(), e, Some(line))?;
         let prim = eu1::primary_edgeuse(pseudo.brep(), e)?.ok_or_else(nul)?;
         let mate = eu1::mate(pseudo.brep(), prim)?.ok_or_else(nul)?;
         for eu in [prim, mate] {
@@ -1116,7 +1118,6 @@ pub fn chamfer_corner_edge_geom(
             pseudo.set_edgeuse_uv_curve(eu, Some(uv), true, true)?;
             pseudo.geom_mut(g)?.add_side_fillet_edgeuse(eu);
         }
-        set_edge_curve(pseudo.brep_mut(), e, Some(line))?;
         pseudo
             .fillet_edge_mut(e)?
             .set_fillet_edge_type(FilletEdgeType::Precomputed);
