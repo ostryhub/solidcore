@@ -1174,6 +1174,9 @@ fn done(k: &mut Kernel, b: &mut Brep, expect: Expect) -> solidcore::Result<Resul
     Ok(match finish(k, made, expect)? {
         Ok(r) => {
             *b = r;
+            if b.attribute_store().has_operation_history() {
+                crate::provenance::record_blend_junctions(k, b)?;
+            }
             Ok(())
         }
         Err(e) => Err(e),
