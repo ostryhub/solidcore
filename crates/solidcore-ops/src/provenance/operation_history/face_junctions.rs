@@ -38,7 +38,7 @@ pub(crate) const SHELL_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
 
 /// The wall patches a Loft skins between its sections, and its caps.
 pub(crate) const LOFT_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
-    generated: &[GenerationRole::Side, GenerationRole::FirstCap, GenerationRole::LastCap],
+    generated: &[GenerationRole::Side, GenerationRole::Corner, GenerationRole::FirstCap, GenerationRole::LastCap],
     corner: GenerationRole::Corner,
     patch: GenerationRole::Side,
     stage: "loft_junction_history",

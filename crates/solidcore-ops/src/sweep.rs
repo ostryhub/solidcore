@@ -1345,7 +1345,7 @@ pub fn loft_with_ordered_source_history(
                     let source_edges = &section_edges[start..start + section.len()];
                     let sources = match made.curves.as_slice() {
                         [profile] => circular_loft_sources(profile, &offset, source_edges[0]).map(Vec::from),
-                        profile if !wall.rounded || wall.offset < 0.0 => {
+                        profile => {
                             match planar_loft_sources(k, profile, &offset, source_edges, wall.offset) {
                                 Ok(sources) => sources,
                                 Err(error @ SolidError::Cancelled { .. }) => return Err(error),
@@ -1369,7 +1369,7 @@ pub fn loft_with_ordered_source_history(
             curves = parsed!(parse(k, &all)).curves;
             counts.extend(sections.iter().map(Vec::len));
             prepared_sources.extend(section_edges.iter().map(|source| {
-                source.map(|(body, edge)| LoftSectionEdge { body, edge, displaced: false })
+                source.map(|(body, edge)| LoftSectionEdge { body, edge, displaced: false, corner: None })
             }));
         }
         let refs: Vec<_> = curves.iter().map(Some).collect();
@@ -1382,7 +1382,7 @@ pub fn loft_with_ordered_source_history(
                 if let Some(selected) = selected.filter(|sources| {
                     sources.iter().all(|source| {
                         source.body.lock()
-                            .find_attribute(EntityRef::Edge(source.edge), solidcore::geom::attribute::ids::OPERATION_HISTORY)
+                            .find_attribute(source.occurrence(), solidcore::geom::attribute::ids::OPERATION_HISTORY)
                             .is_some()
                     })
                 }) {
