@@ -19,6 +19,7 @@
 
 mod loft_history;
 mod open_curve_history;
+mod translate_history;
 
 use self::loft_history::{circular_loft_sources, planar_loft_sources, LoftSectionEdge};
 
@@ -1184,11 +1185,31 @@ pub fn sweep_placed_with_history(
                     }
                 }
                 let (source, edges) = sources.rail;
-                for &edge in edges.iter().flatten() {
-                    contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
-                }
-                if let [edge] = sources.profile_edges {
-                    contribute(&mut result.brep, &result.side_faces, sources.profile.0, EntityRef::Edge(edge.edge), GenerationRole::Side)?;
+                let sources_align = sources.profile_edges.len() == profile.len()
+                    && edges.len() == path.len()
+                    && edges.iter().all(Option::is_some)
+                    && sources.profile.0.lock().attribute_store().has_operation_history();
+                let walls = match (sources_align && !closed).then_some(r.placements[0]) {
+                    Some(first) => translate_history::wall_sources(profile, path, first, &result.brep, &result.side_faces)?,
+                    None => None,
+                };
+                if let Some(walls) = walls {
+                    for wall in walls {
+                        let faces = [wall.wall];
+                        let profile_edge = sources.profile_edges[wall.profile].edge;
+                        contribute(&mut result.brep, &faces, sources.profile.0, EntityRef::Edge(profile_edge), GenerationRole::Side)?;
+                        if let Some(rail_edge) = edges[wall.rail] {
+                            contribute(&mut result.brep, &faces, source, EntityRef::Edge(rail_edge), GenerationRole::Side)?;
+                        }
+                    }
+                    crate::provenance::record_face_junctions(k, &mut result.brep, crate::provenance::LOFT_JUNCTIONS)?;
+                } else {
+                    for &edge in edges.iter().flatten() {
+                        contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
+                    }
+                    if let [edge] = sources.profile_edges {
+                        contribute(&mut result.brep, &result.side_faces, sources.profile.0, EntityRef::Edge(edge.edge), GenerationRole::Side)?;
+                    }
                 }
             }
         }

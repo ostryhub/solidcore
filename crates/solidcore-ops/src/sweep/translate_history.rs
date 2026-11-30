@@ -1,0 +1,323 @@
+//! Wall attribution for a profile translated along a multi-curve path: which profile curve and
+//! which path curve sweep each side face, decided by where the placed profile copies lie.
+
+use solidcore::geom::axis2_placement::Axis2Placement;
+use solidcore::geom::vector3d::{Point3, Vec3};
+use solidcore::topology::{edge, face, vertex, Brep, FaceId};
+use solidcore::Result;
+
+use super::Curve;
+
+/// Points closer than this are the same station or rim end.
+const COINCIDENT: f64 = 1e-6;
+
+/// A side face swept by one profile curve along one path curve.
+pub(super) struct WallSource {
+    pub(super) wall: FaceId,
+    pub(super) profile: usize,
+    pub(super) rail: usize,
+}
+
+/// The profile curve and path curve of every side face, proved by geometry: a wall is swept by
+/// profile curve `p` along path curve `r` exactly when the copies of `p` placed at both stations
+/// of `r` are both boundary edges of the wall. Needs a path of two or more curves; `None` when
+/// any wall matches no pair or more than one, or a pair is claimed by two walls.
+pub(super) fn wall_sources(
+    profile: &[Curve],
+    path: &[Curve],
+    first_placement: Axis2Placement,
+    result: &Brep,
+    sides: &[FaceId],
+) -> Result<Option<Vec<WallSource>>> {
+    if path.len() < 2 || profile.is_empty() {
+        return Ok(None);
+    }
+    let Some(stations) = stations(path) else {
+        return Ok(None);
+    };
+    let Some(profile_ends) = profile.iter().map(ends).collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    let placed_at = |station: usize, curve: usize| {
+        let shift = stations[station] - stations[0];
+        profile_ends[curve].map(|end| first_placement.transform_point(end) + shift)
+    };
+    let mut claimed = Vec::new();
+    for &wall in sides {
+        let mut rims = Vec::new();
+        for boundary in face::p4::edges(result, wall, None, false, None)? {
+            let [Some(left), Some(right)] = edge::vertices(result, boundary, None)?[..] else {
+                continue;
+            };
+            let tolerance = COINCIDENT + vertex::tolerance(result, left)? + vertex::tolerance(result, right)?;
+            rims.push((vertex::point(result, left)?, vertex::point(result, right)?, tolerance));
+        }
+        let lies_on_wall = |[a, b]: [Point3; 2]| {
+            rims.iter().any(|&(left, right, tolerance)| {
+                let straight = a.distance(left) <= tolerance && b.distance(right) <= tolerance;
+                let reversed = a.distance(right) <= tolerance && b.distance(left) <= tolerance;
+                straight || reversed
+            })
+        };
+        let mut matches = Vec::new();
+        for curve in 0..profile.len() {
+            for rail in 0..path.len() {
+                let at_start = lies_on_wall(placed_at(rail, curve));
+                let at_end = lies_on_wall(placed_at(rail + 1, curve));
+                if at_start && at_end {
+                    matches.push((curve, rail));
+                }
+            }
+        }
+        let [(curve, rail)] = matches[..] else {
+            return Ok(None);
+        };
+        if claimed.iter().any(|source: &WallSource| source.profile == curve && source.rail == rail) {
+            return Ok(None);
+        }
+        claimed.push(WallSource { wall, profile: curve, rail });
+    }
+    Ok(Some(claimed))
+}
+
+/// The two ends of a line or arc; other curves and closed ones have no certain ends here.
+fn ends(curve: &Curve) -> Option<[Point3; 2]> {
+    let point = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
+    let ends = match *curve {
+        Curve::Line { start, end } => [point(start), point(end)],
+        Curve::Arc { center, axis, reference, radius, start, end } => {
+            let (center, axis, reference) = (point(center), point(axis), point(reference));
+            let across = axis.cross(reference);
+            let at = |angle: f64| center + (reference * angle.cos() + across * angle.sin()) * radius;
+            [at(start), at(end)]
+        }
+        _ => return None,
+    };
+    (ends[0].distance(ends[1]) > COINCIDENT).then_some(ends)
+}
+
+/// The points along the path where its curves meet, from its start to its end: one more than
+/// there are curves. The start is the end of the first curve that does not meet the second.
+fn stations(path: &[Curve]) -> Option<Vec<Vec3>> {
+    let all = path.iter().map(ends).collect::<Option<Vec<_>>>()?;
+    let [first, second] = [all[0], all[1]];
+    let meets_second = |p: Point3| second.iter().any(|&q| p.distance(q) <= COINCIDENT);
+    let start = match first.map(meets_second) {
+        [true, false] => first[1],
+        [false, true] => first[0],
+        _ => return None,
+    };
+    let mut stations = vec![start];
+    for curve in &all {
+        let from = *stations.last()?;
+        let next = if from.distance(curve[0]) <= COINCIDENT {
+            curve[1]
+        } else if from.distance(curve[1]) <= COINCIDENT {
+            curve[0]
+        } else {
+            return None;
+        };
+        stations.push(next);
+    }
+    Some(stations)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::FRAC_PI_2;
+
+    use solidcore::topology::{edge, face, vertex, EdgeId, FaceId, VertexId};
+    use solidcore::sweep::api_brep::LinearSweepCurveSource;
+
+    use crate::provenance::{
+        Entity, GenerationRole, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow, OperationHistory,
+    };
+    use crate::sweep::{sweep_placed_with_history, Curve, SweepFrame, SweepHistorySources};
+    use crate::Body;
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> Curve {
+        Curve::Line { start: a, end: b }
+    }
+
+    fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    pub(super) struct Case {
+        pub profile: Vec<Curve>,
+        pub path: Vec<Curve>,
+        pub cap: bool,
+    }
+
+    fn rectangle() -> Vec<Curve> {
+        let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+        (0..4).map(|i| line(p[i], p[(i + 1) % 4])).collect()
+    }
+
+    fn corner_rail() -> Vec<Curve> {
+        vec![line([0.0, 0.0, 0.0], [0.0, 0.0, 3.0]), line([0.0, 0.0, 3.0], [3.0, 0.0, 6.0])]
+    }
+
+    fn arc_rail() -> Vec<Curve> {
+        vec![
+            line([0.0, 0.0, 0.0], [0.0, 0.0, 3.0]),
+            Curve::Arc {
+                center: [3.0, 0.0, 3.0],
+                axis: [0.0, 1.0, 0.0],
+                reference: [-1.0, 0.0, 0.0],
+                radius: 3.0,
+                start: 0.0,
+                end: FRAC_PI_2,
+            },
+        ]
+    }
+
+    fn run(case: &Case) -> Option<(Body, OperationHistory)> {
+        let (profile_body, profile_order) = {
+            let b = Body::seeded_box([0.0, 0.0, 0.0], [1.0, 2.0, 1.0]).unwrap();
+            let o = b.inspection_order().unwrap().unwrap();
+            b.seed_operation_history(&o, 17).unwrap();
+            (b, o)
+        };
+        let rail_body = Body::seeded_box([10.0, 10.0, 10.0], [1.0, 1.0, 1.0]).unwrap();
+        let rail_order = rail_body.inspection_order().unwrap().unwrap();
+        rail_body.seed_operation_history(&rail_order, 18).unwrap();
+        let (face_id, edges): (FaceId, Vec<LinearSweepCurveSource>) = {
+            let brep = profile_body.lock();
+            let point = |v: VertexId| {
+                let p = vertex::point(&brep, v).unwrap();
+                [p.x, p.y, p.z]
+            };
+            let face_id = profile_order
+                .faces
+                .iter()
+                .copied()
+                .find(|&f| {
+                    face::p4::edges(&brep, f, None, false, None).unwrap().iter().all(|&e| {
+                        edge::vertices(&brep, e, None).unwrap().iter().flatten().all(|&v| point(v)[2].abs() < 1e-9)
+                    })
+                })
+                .unwrap();
+            let boundary = face::p4::edges(&brep, face_id, None, false, None).unwrap();
+            let edges = case
+                .profile
+                .iter()
+                .map(|curve| {
+                    let Curve::Line { start, end } = *curve else { unreachable!() };
+                    boundary
+                        .iter()
+                        .find_map(|&e| {
+                            let [Some(a), Some(b)] = edge::vertices(&brep, e, None).unwrap()[..] else { return None };
+                            if near(point(a), start) && near(point(b), end) {
+                                Some(LinearSweepCurveSource { edge: e, vertices: [Some(a), Some(b)] })
+                            } else if near(point(b), start) && near(point(a), end) {
+                                Some(LinearSweepCurveSource { edge: e, vertices: [Some(b), Some(a)] })
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            (face_id, edges)
+        };
+        let rail_edges: Vec<Option<EdgeId>> = rail_order.edges.iter().take(case.path.len()).map(|&e| Some(e)).collect();
+        let sources = SweepHistorySources {
+            profile: (&profile_body, Some(face_id)),
+            profile_edges: &edges,
+            rail: (&rail_body, &rail_edges),
+        };
+        let (body, _, _) =
+            match sweep_placed_with_history(&case.profile, &case.path, SweepFrame::Translate, case.cap, Some(sources)) {
+                Ok(r) => r,
+                Err(e) => {
+                    println!("refused: {e:?}");
+                    return None;
+                }
+            };
+        let order = body.inspection_order().unwrap().unwrap();
+        let history = body
+            .read_operation_history(&order, &[HistoryOperand::direct(17), HistoryOperand::direct(18)])
+            .unwrap();
+        Some((body, history))
+    }
+
+    fn links(row: &HistoryRow) -> Option<&[HistoryLink]> {
+        match row {
+            HistoryRow::Known(links) | HistoryRow::Partial(links) => Some(links),
+            _ => None,
+        }
+    }
+
+    fn unknown(rows: &[HistoryRow]) -> usize {
+        rows.iter().filter(|row| matches!(row, HistoryRow::Unknown)).count()
+    }
+
+    /// Every side face links exactly one profile edge and one rail edge, no two the same pair,
+    /// every profile edge sweeps one wall per rail edge and every rail edge one per profile edge.
+    fn assert_walls_attributed(history: &OperationHistory, walls: usize) {
+        let mut pairs = Vec::new();
+        for row in &history.faces {
+            let Some(links) = links(row) else { continue };
+            if links.iter().any(|link| link.kind == Entity::Face) {
+                continue;
+            }
+            let profile: Vec<_> = links.iter().filter(|link| link.operand == 0).collect();
+            let rail: Vec<_> = links.iter().filter(|link| link.operand == 1).collect();
+            let [profile] = profile[..] else { panic!("wall without one profile edge: {links:?}") };
+            let [rail] = rail[..] else { panic!("wall without one rail edge: {links:?}") };
+            assert_eq!(links.len(), 2, "{links:?}");
+            assert_eq!(profile.relation, HistoryRelation::Generated(GenerationRole::Side));
+            assert_eq!(rail.relation, HistoryRelation::Generated(GenerationRole::Side));
+            assert_eq!((profile.kind, rail.kind), (Entity::Edge, Entity::Edge));
+            pairs.push((profile.index, rail.index));
+        }
+        assert_eq!(pairs.len(), walls);
+        let mut distinct = pairs.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), walls, "walls share a link set: {pairs:?}");
+        for index in distinct.iter().map(|pair| pair.0).collect::<std::collections::BTreeSet<_>>() {
+            assert_eq!(pairs.iter().filter(|pair| pair.0 == index).count(), 2);
+        }
+        for index in distinct.iter().map(|pair| pair.1).collect::<std::collections::BTreeSet<_>>() {
+            assert_eq!(pairs.iter().filter(|pair| pair.1 == index).count(), 4);
+        }
+    }
+
+    #[test]
+    fn a_capped_corner_rail_attributes_every_wall_and_names_every_junction() {
+        let case = Case { profile: rectangle(), path: corner_rail(), cap: true };
+        let (body, history) = run(&case).expect("the kernel accepts the capped corner sweep");
+        assert_eq!(body.counts().unwrap(), [10, 20, 12]);
+        assert!((body.volume(1e-8).unwrap() - 12.0).abs() < 1e-6);
+        assert_walls_attributed(&history, 8);
+        assert_eq!(unknown(&history.edges), 0);
+        assert_eq!(unknown(&history.vertices), 0);
+    }
+
+    #[test]
+    fn an_open_line_and_arc_rail_attributes_every_wall_and_leaves_only_open_rims_unnamed() {
+        let case = Case { profile: rectangle(), path: arc_rail(), cap: false };
+        let (body, history) = run(&case).expect("the kernel accepts the open arc sweep");
+        assert_eq!(body.counts().unwrap(), [8, 20, 12]);
+        assert_walls_attributed(&history, 8);
+        // The four edges and four vertices of each open end rim see a single wall.
+        assert_eq!(unknown(&history.edges), 8);
+        assert_eq!(unknown(&history.vertices), 8);
+    }
+
+    #[test]
+    fn a_rail_away_from_the_profile_attributes_the_same_walls() {
+        let shift = |curve: Curve| match curve {
+            Curve::Line { start, end } => line(start.map(|v| v + 5.0), end.map(|v| v + 5.0)),
+            Curve::Arc { center, axis, reference, radius, start, end } => {
+                Curve::Arc { center: center.map(|v| v + 5.0), axis, reference, radius, start, end }
+            }
+            other => other,
+        };
+        let case = Case { profile: rectangle(), path: arc_rail().into_iter().map(shift).collect(), cap: false };
+        let (_, history) = run(&case).expect("the kernel accepts the open arc sweep");
+        assert_walls_attributed(&history, 8);
+    }
+}
