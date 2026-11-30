@@ -456,6 +456,11 @@ impl Provenance for HistoryTag {
     }
 }
 
+/// Whether `entity` of `source` carries a history tag a contribution could be read from.
+pub(crate) fn has_history_tag(source: &solidcore::Brep, entity: solidcore::EntityRef) -> bool {
+    super::read::<HistoryTag>(source, entity).is_some()
+}
+
 pub(crate) fn record_generated_contribution(
     result: &mut solidcore::Brep,
     source: &solidcore::Brep,

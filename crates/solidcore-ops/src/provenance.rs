@@ -18,7 +18,7 @@ mod operation_history;
 pub(crate) use operation_history::{record_face_junctions, BLEND_JUNCTIONS, LOFT_JUNCTIONS, SHELL_JUNCTIONS, record_offset_topology, record_opening_boundaries, record_retained_union_edges};
 
 pub(crate) use operation_history::record_generated_contribution;
-pub(crate) use operation_history::record_generated_path;
+pub(crate) use operation_history::{has_history_tag, record_generated_path};
 
 pub use operation_history::{
     ConstructionStage, HistoryAddress, HistoryLink, HistoryOperand, HistoryRelation, HistoryRow,

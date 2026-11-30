@@ -1187,9 +1187,26 @@ pub fn sweep_placed_with_history(
                 let (source, edges) = sources.rail;
                 let sources_align = sources.profile_edges.len() == profile.len()
                     && edges.len() == path.len()
-                    && edges.iter().all(Option::is_some)
-                    && sources.profile.0.lock().attribute_store().has_operation_history();
-                let walls = match (sources_align && !closed).then_some(r.placements[0]) {
+                    && edges.iter().all(Option::is_some);
+                // Every chosen source edge must carry a history tag, or a wall would be certified
+                // from partial evidence.
+                let every_edge_has_history = sources_align && {
+                    let profile_tagged = {
+                        let body = sources.profile.0.lock();
+                        body.attribute_store().has_operation_history()
+                            && sources.profile_edges.iter().all(|e| {
+                                crate::provenance::has_history_tag(&body, EntityRef::Edge(e.edge))
+                            })
+                    };
+                    profile_tagged && {
+                        let body = source.lock();
+                        body.attribute_store().has_operation_history()
+                            && edges.iter().flatten().all(|&e| {
+                                crate::provenance::has_history_tag(&body, EntityRef::Edge(e))
+                            })
+                    }
+                };
+                let walls = match (every_edge_has_history && !closed).then_some(r.placements[0]) {
                     Some(first) => translate_history::wall_sources(profile, path, first, &result.brep, &result.side_faces)?,
                     None => None,
                 };
@@ -1203,7 +1220,7 @@ pub fn sweep_placed_with_history(
                         }
                     }
                     crate::provenance::record_face_junctions(k, &mut result.brep, crate::provenance::LOFT_JUNCTIONS)?;
-                } else {
+                } else if path.len() < 2 {
                     for &edge in edges.iter().flatten() {
                         contribute(&mut result.brep, &result.side_faces, source, EntityRef::Edge(edge), GenerationRole::Side)?;
                     }

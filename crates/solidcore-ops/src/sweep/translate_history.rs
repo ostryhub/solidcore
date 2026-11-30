@@ -147,12 +147,16 @@ mod tests {
         pub profile: Vec<Curve>,
         pub path: Vec<Curve>,
         pub cap: bool,
+        pub rail_history: bool,
     }
 
     fn rectangle() -> Vec<Curve> {
         let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
         (0..4).map(|i| line(p[i], p[(i + 1) % 4])).collect()
     }
+
+    /// Where the corner and arc rails' curves meet, relative to the profile.
+    const STATIONS: [[f64; 3]; 3] = [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [3.0, 0.0, 6.0]];
 
     fn corner_rail() -> Vec<Curve> {
         vec![line([0.0, 0.0, 0.0], [0.0, 0.0, 3.0]), line([0.0, 0.0, 3.0], [3.0, 0.0, 6.0])]
@@ -172,7 +176,7 @@ mod tests {
         ]
     }
 
-    fn run(case: &Case) -> Option<(Body, OperationHistory)> {
+    fn run(case: &Case) -> Option<(Body, OperationHistory, Vec<usize>)> {
         let (profile_body, profile_order) = {
             let b = Body::seeded_box([0.0, 0.0, 0.0], [1.0, 2.0, 1.0]).unwrap();
             let o = b.inspection_order().unwrap().unwrap();
@@ -181,7 +185,9 @@ mod tests {
         };
         let rail_body = Body::seeded_box([10.0, 10.0, 10.0], [1.0, 1.0, 1.0]).unwrap();
         let rail_order = rail_body.inspection_order().unwrap().unwrap();
-        rail_body.seed_operation_history(&rail_order, 18).unwrap();
+        if case.rail_history {
+            rail_body.seed_operation_history(&rail_order, 18).unwrap();
+        }
         let (face_id, edges): (FaceId, Vec<LinearSweepCurveSource>) = {
             let brep = profile_body.lock();
             let point = |v: VertexId| {
@@ -199,24 +205,30 @@ mod tests {
                 })
                 .unwrap();
             let boundary = face::p4::edges(&brep, face_id, None, false, None).unwrap();
+            let mut used = Vec::new();
             let edges = case
                 .profile
                 .iter()
                 .map(|curve| {
-                    let Curve::Line { start, end } = *curve else { unreachable!() };
-                    boundary
-                        .iter()
-                        .find_map(|&e| {
-                            let [Some(a), Some(b)] = edge::vertices(&brep, e, None).unwrap()[..] else { return None };
-                            if near(point(a), start) && near(point(b), end) {
+                    let found = boundary.iter().find_map(|&e| {
+                        let [Some(a), Some(b)] = edge::vertices(&brep, e, None).unwrap()[..] else { return None };
+                        match *curve {
+                            Curve::Line { start, end } if near(point(a), start) && near(point(b), end) => {
                                 Some(LinearSweepCurveSource { edge: e, vertices: [Some(a), Some(b)] })
-                            } else if near(point(b), start) && near(point(a), end) {
-                                Some(LinearSweepCurveSource { edge: e, vertices: [Some(b), Some(a)] })
-                            } else {
-                                None
                             }
-                        })
-                        .unwrap()
+                            Curve::Line { start, end } if near(point(b), start) && near(point(a), end) => {
+                                Some(LinearSweepCurveSource { edge: e, vertices: [Some(b), Some(a)] })
+                            }
+                            // The D profile's arc has no box edge of its own: any unused one stands in.
+                            Curve::Arc { .. } if !used.contains(&e) => {
+                                Some(LinearSweepCurveSource { edge: e, vertices: [Some(a), Some(b)] })
+                            }
+                            _ => None,
+                        }
+                    });
+                    let found = found.unwrap();
+                    used.push(found.edge);
+                    found
                 })
                 .collect::<Vec<_>>();
             (face_id, edges)
@@ -239,7 +251,11 @@ mod tests {
         let history = body
             .read_operation_history(&order, &[HistoryOperand::direct(17), HistoryOperand::direct(18)])
             .unwrap();
-        Some((body, history))
+        let profile_orders: Vec<usize> = edges
+            .iter()
+            .map(|source| profile_order.edges.iter().position(|&e| e == source.edge).unwrap())
+            .collect();
+        Some((body, history, profile_orders))
     }
 
     fn links(row: &HistoryRow) -> Option<&[HistoryLink]> {
@@ -255,9 +271,16 @@ mod tests {
 
     /// Every side face links exactly one profile edge and one rail edge, no two the same pair,
     /// every profile edge sweeps one wall per rail edge and every rail edge one per profile edge.
-    fn assert_walls_attributed(history: &OperationHistory, walls: usize) {
+    fn assert_walls_attributed(
+        body: &Body,
+        history: &OperationHistory,
+        walls: usize,
+        profile_orders: &[usize],
+        stations: &[[f64; 3]],
+    ) {
+        let order = body.inspection_order().unwrap().unwrap();
         let mut pairs = Vec::new();
-        for row in &history.faces {
+        for (face_index, row) in history.faces.iter().enumerate() {
             let Some(links) = links(row) else { continue };
             if links.iter().any(|link| link.kind == Entity::Face) {
                 continue;
@@ -271,6 +294,26 @@ mod tests {
             assert_eq!(rail.relation, HistoryRelation::Generated(GenerationRole::Side));
             assert_eq!((profile.kind, rail.kind), (Entity::Edge, Entity::Edge));
             pairs.push((profile.index, rail.index));
+            // The link is tied to geometry: the wall has the linked profile curve's placed copy
+            // at both stations of the linked rail edge.
+            let curve = profile_orders.iter().position(|&o| o == profile.index).unwrap();
+            let Curve::Line { start, end } = rectangle()[curve] else { unreachable!() };
+            let brep = body.lock();
+            let corners: Vec<[f64; 3]> = face::p4::edges(&brep, order.faces[face_index], None, false, None)
+                .unwrap()
+                .iter()
+                .flat_map(|&e| edge::vertices(&brep, e, None).unwrap().into_iter().flatten().collect::<Vec<_>>())
+                .map(|v| {
+                    let p = vertex::point(&brep, v).unwrap();
+                    [p.x, p.y, p.z]
+                })
+                .collect();
+            for station in [stations[rail.index], stations[rail.index + 1]] {
+                for end in [start, end] {
+                    let placed = [end[0] + station[0], end[1] + station[1], end[2] + station[2]];
+                    assert!(corners.iter().any(|&c| near(c, placed)), "wall {face_index} lacks {placed:?}: {corners:?}");
+                }
+            }
         }
         assert_eq!(pairs.len(), walls);
         let mut distinct = pairs.clone();
@@ -287,21 +330,21 @@ mod tests {
 
     #[test]
     fn a_capped_corner_rail_attributes_every_wall_and_names_every_junction() {
-        let case = Case { profile: rectangle(), path: corner_rail(), cap: true };
-        let (body, history) = run(&case).expect("the kernel accepts the capped corner sweep");
+        let case = Case { profile: rectangle(), path: corner_rail(), cap: true, rail_history: true };
+        let (body, history, profile_orders) = run(&case).expect("the kernel accepts the capped corner sweep");
         assert_eq!(body.counts().unwrap(), [10, 20, 12]);
         assert!((body.volume(1e-8).unwrap() - 12.0).abs() < 1e-6);
-        assert_walls_attributed(&history, 8);
+        assert_walls_attributed(&body, &history, 8, &profile_orders, &STATIONS);
         assert_eq!(unknown(&history.edges), 0);
         assert_eq!(unknown(&history.vertices), 0);
     }
 
     #[test]
     fn an_open_line_and_arc_rail_attributes_every_wall_and_leaves_only_open_rims_unnamed() {
-        let case = Case { profile: rectangle(), path: arc_rail(), cap: false };
-        let (body, history) = run(&case).expect("the kernel accepts the open arc sweep");
+        let case = Case { profile: rectangle(), path: arc_rail(), cap: false, rail_history: true };
+        let (body, history, profile_orders) = run(&case).expect("the kernel accepts the open arc sweep");
         assert_eq!(body.counts().unwrap(), [8, 20, 12]);
-        assert_walls_attributed(&history, 8);
+        assert_walls_attributed(&body, &history, 8, &profile_orders, &STATIONS);
         // The four edges and four vertices of each open end rim see a single wall.
         assert_eq!(unknown(&history.edges), 8);
         assert_eq!(unknown(&history.vertices), 8);
@@ -316,8 +359,45 @@ mod tests {
             }
             other => other,
         };
-        let case = Case { profile: rectangle(), path: arc_rail().into_iter().map(shift).collect(), cap: false };
-        let (_, history) = run(&case).expect("the kernel accepts the open arc sweep");
-        assert_walls_attributed(&history, 8);
+        let case = Case { profile: rectangle(), path: arc_rail().into_iter().map(shift).collect(), cap: false, rail_history: true };
+        let (body, history, profile_orders) = run(&case).expect("the kernel accepts the open arc sweep");
+        assert_walls_attributed(&body, &history, 8, &profile_orders, &STATIONS);
+    }
+
+    fn d_profile() -> Vec<Curve> {
+        vec![
+            line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            Curve::Arc {
+                center: [0.5, 0.0, 0.0],
+                axis: [0.0, 0.0, 1.0],
+                reference: [1.0, 0.0, 0.0],
+                radius: 0.5,
+                start: 0.0,
+                end: std::f64::consts::PI,
+            },
+        ]
+    }
+
+    fn assert_no_wall_links_or_junctions(history: &OperationHistory) {
+        for row in &history.faces {
+            let Some(links) = links(row) else { continue };
+            assert!(links.iter().all(|link| link.kind == Entity::Face), "a wall was linked: {links:?}");
+        }
+        assert_eq!(unknown(&history.edges), history.edges.len());
+        assert_eq!(unknown(&history.vertices), history.vertices.len());
+    }
+
+    #[test]
+    fn a_d_profile_whose_curves_share_both_ends_attributes_no_wall() {
+        let case = Case { profile: d_profile(), path: corner_rail(), cap: false, rail_history: true };
+        let (_, history, _) = run(&case).expect("the kernel accepts the D profile sweep");
+        assert_no_wall_links_or_junctions(&history);
+    }
+
+    #[test]
+    fn a_rail_without_history_attributes_no_wall() {
+        let case = Case { profile: rectangle(), path: corner_rail(), cap: false, rail_history: false };
+        let (_, history, _) = run(&case).expect("the kernel accepts the corner sweep");
+        assert_no_wall_links_or_junctions(&history);
     }
 }
