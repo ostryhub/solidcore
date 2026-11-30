@@ -251,7 +251,7 @@ fn copy_segment_faces(
             piece,
             faces,
             destination,
-            false,
+            true,
             &copy_source_ref,
             &this_face,
             &mut state.env(None),
