@@ -367,6 +367,7 @@ impl LinearSweepHistory<'_> {
         result: &mut Brep,
         wall: crate::topology::brep::p8::FaceInRegion,
         curve: usize,
+        direction: Vec3,
     ) -> Result<()> {
         let Some(source) = self.edges.get(curve) else {
             return Ok(());
@@ -377,8 +378,39 @@ impl LinearSweepHistory<'_> {
         } else {
             [first_rim, last_rim]
         };
-        let rims = rim_sources.into_iter().zip(self.rim_roles);
-        for (edge, role) in rims.clone() {
+        // The natural order of the wall's edges does not say which rim lies at the start of
+        // the sweep: the rim further along the sweep direction is the end station. When the
+        // two stations cannot be told apart, neither rim is named.
+        let [start_rim, end_rim] = rim_sources;
+        let along = |rim: Option<EdgeId>| -> Result<Option<f64>> {
+            let Some(rim) = rim else {
+                return Ok(None);
+            };
+            let mut sum = 0.0;
+            let mut count = 0.0;
+            for vertex in crate::topology::edge::vertices(result, rim, None)?.into_iter().flatten() {
+                let point = crate::topology::vertex::point(result, vertex)?;
+                sum += point.x * direction.x + point.y * direction.y + point.z * direction.z;
+                count += 1.0;
+            }
+            Ok((count > 0.0).then(|| sum / count))
+        };
+        let stations = (along(start_rim)?, along(end_rim)?);
+        let rim_sources = match stations {
+            (Some(first), Some(last)) if (last - first).abs() > EFF_ZERO => {
+                if first < last {
+                    [start_rim, end_rim]
+                } else {
+                    [end_rim, start_rim]
+                }
+            }
+            _ => [None, None],
+        };
+        let rims: [(Option<EdgeId>, GenerationRole); 2] = [
+            (rim_sources[0], self.rim_roles[0]),
+            (rim_sources[1], self.rim_roles[1]),
+        ];
+        for (edge, role) in rims {
             if let Some(edge) = edge {
                 result.record_operation_history_between(
                     crate::EntityRef::Face(wall.face),
@@ -401,7 +433,7 @@ impl LinearSweepHistory<'_> {
                 crate::EntityRef::Edge(rail),
                 ConstructionHistory::Generated(GenerationRole::Side),
             )?;
-            for (rim, role) in rims.clone() {
+            for (rim, role) in rims {
                 let Some(rim) = rim else {
                     continue;
                 };
@@ -526,6 +558,7 @@ fn record_linear_side(
     curve: usize,
     walls: &mut BTreeMap<FaceId, EdgeId>,
     open: bool,
+    direction: Vec3,
 ) -> Result<()> {
     let made = ignored_or_pass_on(made, pass_on)?;
     if let (Some(made), Some(history)) = (made, history) {
@@ -534,7 +567,7 @@ fn record_linear_side(
             walls.insert(made.face, source.edge);
         }
         if open {
-            history.record_open_wall(result, made, curve)?;
+            history.record_open_wall(result, made, curve, direction)?;
         }
     }
     Ok(())
@@ -1652,7 +1685,7 @@ impl PrimitiveCreation {
                             )?;
                             let domain = cylinder.rev.base().natural_uv_domain();
                             let made = create_linear_side_face(k, brep, Surface::from(cylinder), domain);
-                            record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends)?;
+                            record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends, sweep_dir)?;
                             continue;
                         }
                     }
@@ -1668,7 +1701,7 @@ impl PrimitiveCreation {
                         {
                             let domain = cylinder.rev.base().natural_uv_domain();
                             let made = create_linear_side_face(k, brep, Surface::from(cylinder), domain);
-                            record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends)?;
+                            record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends, sweep_dir)?;
                             continue;
                         }
                     }
@@ -1682,12 +1715,12 @@ impl PrimitiveCreation {
                     ignore_or_pass_on(extrusion.adjust_step_uv_domain(k, &analytic_domain), p)?;
                     let domain = extrusion.base().natural_uv_domain();
                     let made = create_linear_side_face(k, brep, Surface::from(extrusion), domain);
-                    record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends)?;
+                    record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends, sweep_dir)?;
                     continue;
                 };
                 let domain = surface.natural_uv_domain_with_nurb(k)?;
                 let made = create_linear_side_face(k, brep, surface, domain);
-                record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends)?;
+                record_linear_side(brep, made, p, history.as_ref(), index, &mut walls, !cap_ends, sweep_dir)?;
             }
             if cap_ends {
                 let first = planar_faces(k, brep, self.region(), &curves, brep.tolerance());

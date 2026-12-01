@@ -457,7 +457,7 @@ impl TopologySweep {
         if first == last {
             return Ok(());
         }
-        for (rim, role) in rims.into_iter().zip([GenerationRole::FirstCap, GenerationRole::LastCap]) {
+        for (rim, role) in rims.into_iter().zip(self.rim_roles) {
             let Some(rim) = rim else { continue; };
             let vertices = edge::vertices(access.brep(rim.0)?, rim.1, None)?;
             let [Some(rim_first), Some(rim_last)] = vertices.as_slice() else {
@@ -555,7 +555,7 @@ impl TopologySweep {
                 a,
                 (built.face.0, crate::EntityRef::Face(built.face.1)),
                 (new.0, crate::EntityRef::Edge(new.1)),
-                GenerationRole::FirstCap,
+                self.rim_roles[0],
             )?;
             Some(new)
         } else {
@@ -568,7 +568,7 @@ impl TopologySweep {
                 a,
                 (built.face.0, crate::EntityRef::Face(built.face.1)),
                 (new.0, crate::EntityRef::Edge(new.1)),
-                GenerationRole::LastCap,
+                self.rim_roles[1],
             )?;
             self.set_same(Some(e(original)), Some(e(new)));
             result.far_edge = Some(new);

@@ -812,6 +812,10 @@ impl PrimitiveCreation {
             let mut sweep = TopologySweep {
                 repetitions: options.repetitions,
                 record_history: history.is_some(),
+                rim_roles: history.as_ref().map_or(
+                    TopologySweep::default().rim_roles,
+                    |history| history.rim_roles,
+                ),
                 ..Default::default()
             };
             if self.tag_id() > 0 {

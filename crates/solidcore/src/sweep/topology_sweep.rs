@@ -129,6 +129,8 @@ pub struct TopologySweep {
     pub do_tagging: bool,
     /// Collect typed profile construction facts for the tagged operands.
     pub record_history: bool,
+    /// Roles recorded for the rim at the start station and the rim at the far-end station.
+    pub rim_roles: [crate::geom::object::GenerationRole; 2],
     /// Primary tag id.
     pub tag_id: i64,
     /// Number of incremental sweeps. Zero is logged upstream but still assigned.
@@ -194,6 +196,10 @@ impl TopologySweep {
             do_merge: options.merge,
             do_tagging: options.tagging,
             record_history: false,
+            rim_roles: [
+                crate::geom::object::GenerationRole::FirstCap,
+                crate::geom::object::GenerationRole::LastCap,
+            ],
             tag_id: options.tag_id,
             do_self_intersection: options.self_intersection,
             repetitions: 1,

@@ -2211,10 +2211,40 @@ mod tests {
                 .filter(|l| l.kind == Entity::Edge && l.relation == HistoryRelation::Generated(role))
                 .count()
         };
-        // One rim per profile edge at the joint, which is no cap; the start keeps FirstCap.
-        // The sweep's end rim is not named by the walls, so no cap role lands on the joint.
-        assert_eq!(count(GenerationRole::CrossSection), 4);
-        assert_eq!(count(GenerationRole::FirstCap), 4);
+        // Rim roles follow the station each rim lies at: the four rims at the joint (x = 4) are
+        // cross sections, named by both pieces, and none is a cap.
+        let joint_rims: Vec<_> = {
+            let brep = result.lock();
+            mapping
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| match row {
+                    HistoryRow::Created { links, .. } | HistoryRow::Known(links) => !links.is_empty(),
+                    _ => false,
+                })
+                .map(|(i, row)| {
+                    let ends = edge::vertices(&brep, result_order.edges[i], None).expect("ends");
+                    let x: Vec<f64> = ends.iter().map(|v| vertex::point(&brep, v.expect("vertex")).expect("point").x).collect();
+                    let links = match row {
+                        HistoryRow::Created { links, .. } | HistoryRow::Known(links) => links.clone(),
+                        _ => Vec::new(),
+                    };
+                    (x, links)
+                })
+                .collect()
+        };
+        assert_eq!(joint_rims.len(), 4);
+        for (x, links) in &joint_rims {
+            assert!(x.iter().all(|x| (x - 4.0).abs() < 1e-8), "linked rim off the joint: {x:?}");
+            assert!(links
+                .iter()
+                .all(|l| l.relation == HistoryRelation::Generated(GenerationRole::CrossSection)));
+        }
+        assert_eq!(count(GenerationRole::CrossSection), 8);
+        // The start and end rims get no role link: the cap faces are built apart from the walls and
+        // the stitch does not carry the wall's rim role onto the merged edge.
+        assert_eq!(count(GenerationRole::FirstCap), 0);
         assert_eq!(count(GenerationRole::LastCap), 0);
         // Topology is unchanged: a box-section rod along a line and a quarter turn.
         assert_eq!(result.counts().expect("counts"), [10, 20, 12]);
