@@ -805,6 +805,7 @@ impl ArenaPair<'_> {
             (K_VERTEX, _) | (_, K_VERTEX) => return true,
             (K_EDGE, K_FACE) => (first, second),
             (K_FACE, K_EDGE) => (second, first),
+            (K_EDGE, K_EDGE) => return self.straight_edges_cross_once([first, second]),
             _ => return false,
         };
         let line = self.brep(edge)
@@ -819,6 +820,21 @@ impl ArenaPair<'_> {
             return false;
         };
         line.canonical_unit().vector.dot(plane.evaluate_normal()).abs() > crate::math::EFF_ZERO
+    }
+
+    /// Two straight edges that are not parallel meet at one point, and only there.
+    fn straight_edges_cross_once(&self, edges: [H; 2]) -> bool {
+        let direction = |edge: H| {
+            let curve = self.brep(edge)?.edges().get(eid(edge))?.curve.as_ref()?;
+            match SmCurve::kind(curve) {
+                crate::curve::curve::CurveKind::Line(line) => Some(line.canonical_unit().vector),
+                _ => None,
+            }
+        };
+        let [Some(first), Some(second)] = edges.map(direction) else {
+            return false;
+        };
+        first.cross(second).length() > crate::math::EFF_ZERO
     }
 }
 
