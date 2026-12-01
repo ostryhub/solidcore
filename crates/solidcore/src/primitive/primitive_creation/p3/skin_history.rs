@@ -165,10 +165,10 @@ impl<'a> SkinPatchProjection<'a> {
         let transverse = [bounds.min().y, bounds.max().y];
         let lengthwise = [bounds.min().x, bounds.max().x];
         let contributing_sections = if self.ruled {
-            let Some(first) = span_index(&self.stations, lengthwise) else {
+            let Some(range) = station_range(&self.stations, lengthwise) else {
                 return Ok(None);
             };
-            self.sections.get(first..first + 2)
+            self.sections.get(range)
         } else if self.stations.first() == lengthwise.first()
             && self.stations.last() == lengthwise.last()
         {
@@ -220,9 +220,10 @@ impl<'a> SkinPatchProjection<'a> {
     }
 }
 
-fn span_index(knots: &[f64], span: [f64; 2]) -> Option<usize> {
-    let index = knots
-        .binary_search_by(|knot| knot.total_cmp(&span[0]))
-        .ok()?;
-    (knots.get(index + 1).copied()? == span[1]).then_some(index)
+/// The sections a ruled wall spans: both of its ends are stations. A wall that stays one
+/// face across interior stations (collinear sections) spans each of those sections too.
+fn station_range(knots: &[f64], span: [f64; 2]) -> Option<std::ops::Range<usize>> {
+    let first = knots.binary_search_by(|knot| knot.total_cmp(&span[0])).ok()?;
+    let last = knots.binary_search_by(|knot| knot.total_cmp(&span[1])).ok()?;
+    (first < last).then_some(first..last + 1)
 }
