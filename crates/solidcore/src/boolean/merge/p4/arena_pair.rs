@@ -879,6 +879,67 @@ impl ArenaPair<'_> {
         crossings_are_apart && vertex_is_on_line && vertex_is_on_cylinder
     }
 
+    /// A circle or ellipse crosses a plane at two points at most. The vertex made there is
+    /// certified only when the plane cuts the ellipse transversally (not parallel, not
+    /// tangent), the vertex lies on both, and the two crossings are further apart than the
+    /// vertex tolerance can blur, so the vertex can only be the crossing it sits on.
+    fn is_isolated_ellipse_plane_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
+        use crate::curve::curve::CurveKind;
+        use crate::surface::surface::SurfaceKind;
+
+        let (edge, face) = match (first.kind, second.kind) {
+            (K_EDGE, K_FACE) => (first, second),
+            (K_FACE, K_EDGE) => (second, first),
+            _ => return false,
+        };
+        let curve = self.brep(edge)
+            .and_then(|body| body.edges().get(eid(edge)))
+            .and_then(|edge| edge.curve.as_ref())
+            .map(SmCurve::kind);
+        let surface = self.brep(face)
+            .and_then(|body| body.faces().get(fid(face)))
+            .and_then(|face| face.surface.as_ref())
+            .map(Surface::kind);
+        let (Some(CurveKind::Ellipse(ellipse)), Some(SurfaceKind::Plane(plane))) = (curve, surface) else {
+            return false;
+        };
+        let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
+            return false;
+        };
+        let Some(tolerance) = self.topology_tolerance(vertex) else {
+            return false;
+        };
+        let normal = plane.evaluate_normal();
+        let on_plane = plane.evaluate_point(crate::math::Vec2::new(0.0, 0.0));
+        let center = ellipse.position.origin();
+        let x_axis = ellipse.position.x_axis() * ellipse.radius_x;
+        let y_axis = ellipse.position.y_axis() * ellipse.radius_y;
+        let cos_part = normal.dot(x_axis);
+        let sin_part = normal.dot(y_axis);
+        let offset = normal.dot(center - on_plane);
+        let reach = (cos_part * cos_part + sin_part * sin_part).sqrt();
+        let ellipse_is_parallel = reach <= crate::math::EFF_ZERO;
+        if ellipse_is_parallel {
+            return false;
+        }
+        let cut = -offset / reach;
+        let plane_is_tangent = cut.abs() >= 1.0 - crate::math::EFF_ZERO;
+        let plane_misses = cut.abs() > 1.0;
+        if plane_is_tangent || plane_misses {
+            return false;
+        }
+        let heading = sin_part.atan2(cos_part);
+        let spread = cut.acos();
+        let crossing = |angle: f64| center + x_axis * angle.cos() + y_axis * angle.sin();
+        let one = crossing(heading + spread);
+        let other = crossing(heading - spread);
+        let crossings_are_apart = (one - other).length() > 2.0 * tolerance;
+        let vertex_is_on_plane = normal.dot(point - on_plane).abs() <= tolerance;
+        let vertex_is_on_a_crossing =
+            (point - one).length() <= tolerance || (point - other).length() <= tolerance;
+        crossings_are_apart && vertex_is_on_plane && vertex_is_on_a_crossing
+    }
+
     /// Two straight edges that are not parallel meet at one point, and only there.
     fn straight_edges_cross_once(&self, edges: [H; 2]) -> bool {
         let direction = |edge: H| {
@@ -912,7 +973,8 @@ impl ProtoBrep<H> for ArenaPair<'_> {
                 return Ok(());
             };
             let proven = self.has_unique_imprint_point([*first, *second])
-                || self.is_isolated_line_cylinder_crossing([*first, *second], occurrence);
+                || self.is_isolated_line_cylinder_crossing([*first, *second], occurrence)
+                || self.is_isolated_ellipse_plane_crossing([*first, *second], occurrence);
             if !proven {
                 return Ok(());
             }
