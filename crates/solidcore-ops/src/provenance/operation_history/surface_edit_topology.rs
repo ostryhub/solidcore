@@ -118,6 +118,11 @@ pub(super) fn face_origin(body: &Brep, face: FaceId, moved: bool) -> Option<Orig
     if !matches!(surface.kind(), SurfaceKind::Plane(_)) {
         return None;
     }
+    modified_face_origin(body, face, moved)
+}
+
+/// The unique original face a surface of any kind continues, without a planar-bijection claim.
+fn modified_face_origin(body: &Brep, face: FaceId, moved: bool) -> Option<Origin> {
     unique_origin(
         body,
         EntityRef::Face(face),
@@ -235,7 +240,7 @@ fn record_rounded_offset_topology(source: &Brep, result: &mut Brep) -> Result<()
     let faces = unique_owners(
         p1::faces(source, None)?
             .into_iter()
-            .filter_map(|face| face_origin(source, face, false).map(|origin| (origin, face))),
+            .filter_map(|face| modified_face_origin(source, face, false).map(|origin| (origin, face))),
     );
     let edges = unique_owners(p1::edges(source, None)?.into_iter().filter_map(|edge| {
         unique_origin(source, EntityRef::Edge(edge), Entity::Edge, None)
@@ -252,7 +257,7 @@ fn record_rounded_offset_topology(source: &Brep, result: &mut Brep) -> Result<()
     let mut origins = BTreeMap::new();
     for face in p1::faces(result, None)? {
         let occurrence = EntityRef::Face(face);
-        let support = face_origin(result, face, true)
+        let support = modified_face_origin(result, face, true)
             .and_then(|origin| faces.get(&origin).copied().flatten())
             .map(RoundedFace::Support);
         let round = unique_origin(
@@ -282,6 +287,15 @@ fn record_rounded_offset_topology(source: &Brep, result: &mut Brep) -> Result<()
     let mut boundaries = Vec::new();
     for occurrence in p1::edges(result, None)? {
         let adjacent = edge::faces(result, occurrence, None)?;
+        if let [only] = adjacent.as_slice() {
+            // a round's own seam is the profile arc at the one vertex of the closed edge it rounds
+            if let Some(RoundedFace::Round(original)) = origins.get(only) {
+                if let [Some(vertex)] = edge::vertices(source, *original, None)?.as_slice() {
+                    boundaries.push((RoundedEdge::End(*original, *vertex), occurrence));
+                }
+            }
+            continue;
+        }
         let [left, right] = adjacent.as_slice() else {
             continue;
         };
