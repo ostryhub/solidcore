@@ -797,57 +797,17 @@ impl CurveOnClassifyBrep<H> for Objs<&mut ArenaPair<'_>> {
 }
 
 impl ArenaPair<'_> {
-    fn has_unique_imprint_point(&self, [first, second]: [H; 2]) -> bool {
-        use crate::curve::curve::CurveKind;
-        use crate::surface::surface::SurfaceKind;
+    /// The vertex made where `first` meets `second` is certified when it lies on both
+    /// sources and the kernel's own curve/surface (or curve/curve) intersector, run over the
+    /// whole source curve, reports exactly one crossing within twice the vertex tolerance of
+    /// it, so no other crossing can be mistaken for it. A vertex source always certifies.
+    /// A tangent, overlapping, degenerate or failed intersection certifies nothing.
+    fn is_isolated_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
+        use crate::intersect::api_intersectors::{intersect_curve_surface, intersect_curves};
 
-        let (edge, face) = match (first.kind, second.kind) {
-            (K_VERTEX, _) | (_, K_VERTEX) => return true,
-            (K_EDGE, K_FACE) => (first, second),
-            (K_FACE, K_EDGE) => (second, first),
-            (K_EDGE, K_EDGE) => return self.straight_edges_cross_once([first, second]),
-            _ => return false,
-        };
-        let line = self.brep(edge)
-            .and_then(|body| body.edges().get(eid(edge)))
-            .and_then(|edge| edge.curve.as_ref())
-            .map(SmCurve::kind);
-        let plane = self.brep(face)
-            .and_then(|body| body.faces().get(fid(face)))
-            .and_then(|face| face.surface.as_ref())
-            .map(Surface::kind);
-        let (Some(CurveKind::Line(line)), Some(SurfaceKind::Plane(plane))) = (line, plane) else {
-            return false;
-        };
-        line.canonical_unit().vector.dot(plane.evaluate_normal()).abs() > crate::math::EFF_ZERO
-    }
-
-    /// A straight edge crosses a cylinder face at two points at most. The vertex made there
-    /// is certified only when the line is a transversal secant (not along the axis, not
-    /// tangent), the vertex lies on both the line and the cylinder, and the second crossing
-    /// is further from it than the vertex tolerance can blur, so no other crossing can be it.
-    fn is_isolated_line_cylinder_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
-        use crate::curve::curve::CurveKind;
-        use crate::surface::surface::SurfaceKind;
-
-        let (edge, face) = match (first.kind, second.kind) {
-            (K_EDGE, K_FACE) => (first, second),
-            (K_FACE, K_EDGE) => (second, first),
-            _ => return false,
-        };
-        let line = self.brep(edge)
-            .and_then(|body| body.edges().get(eid(edge)))
-            .and_then(|edge| edge.curve.as_ref())
-            .map(SmCurve::kind);
-        let surface = self.brep(face)
-            .and_then(|body| body.faces().get(fid(face)))
-            .and_then(|face| face.surface.as_ref())
-            .map(Surface::kind);
-        let (Some(CurveKind::Line(line)), Some(SurfaceKind::Cone(cone))) = (line, surface) else {
-            return false;
-        };
-        if !cone.is_cylinder() {
-            return false;
+        let one_source_is_a_vertex = first.kind == K_VERTEX || second.kind == K_VERTEX;
+        if one_source_is_a_vertex {
+            return true;
         }
         let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
             return false;
@@ -855,221 +815,64 @@ impl ArenaPair<'_> {
         let Some(tolerance) = self.topology_tolerance(vertex) else {
             return false;
         };
-        let canonical = line.canonical_unit();
-        let axis = cone.rev.position.z_axis();
-        let origin = cone.rev.position.origin();
-        let radius = cone.base_radius;
-        let across = |vector: crate::math::Vec3| vector - axis * vector.dot(axis);
-        let direction = across(canonical.vector);
-        let start = across(canonical.point - origin);
-        let a = direction.dot(direction);
-        let b = 2.0 * direction.dot(start);
-        let c = start.dot(start) - radius * radius;
-        let discriminant = b * b - 4.0 * a * c;
-        let line_runs_along_axis = a <= crate::math::EFF_ZERO;
-        let line_is_tangent = discriminant <= crate::math::EFF_ZERO;
-        if line_runs_along_axis || line_is_tangent {
-            return false;
-        }
-        let crossings_are_apart = discriminant.sqrt() / a > 2.0 * tolerance;
-        let offset = point - canonical.point;
-        let along = offset.dot(canonical.vector);
-        let vertex_is_on_line = (offset - canonical.vector * along).length() <= tolerance;
-        let vertex_is_on_cylinder = (across(point - origin).length() - radius).abs() <= tolerance;
-        crossings_are_apart && vertex_is_on_line && vertex_is_on_cylinder
-    }
-
-    /// A straight edge crosses a sphere face at two points at most. Certified like the
-    /// cylinder crossing: a transversal secant, the vertex on both, the crossings apart.
-    fn is_isolated_line_sphere_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
-        use crate::curve::curve::CurveKind;
-        use crate::surface::surface::SurfaceKind;
-
-        let (edge, face) = match (first.kind, second.kind) {
-            (K_EDGE, K_FACE) => (first, second),
-            (K_FACE, K_EDGE) => (second, first),
-            _ => return false,
+        let curve_of = |edge: H| {
+            self.brep(edge)?.edges().get(eid(edge))?.curve.as_ref()
         };
-        let line = self.brep(edge)
-            .and_then(|body| body.edges().get(eid(edge)))
-            .and_then(|edge| edge.curve.as_ref())
-            .map(SmCurve::kind);
-        let surface = self.brep(face)
-            .and_then(|body| body.faces().get(fid(face)))
-            .and_then(|face| face.surface.as_ref())
-            .map(Surface::kind);
-        let (Some(CurveKind::Line(line)), Some(SurfaceKind::Sphere(sphere))) = (line, surface) else {
+        let surface_of = |face: H| {
+            self.brep(face)?.faces().get(fid(face))?.surface.as_ref()
+        };
+        let Ok(kernel) = usize::try_from(first.b).map(|slot| &self.cache_kernels[slot.min(1)]) else {
             return false;
         };
-        let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
-            return false;
-        };
-        let Some(tolerance) = self.topology_tolerance(vertex) else {
-            return false;
-        };
-        let canonical = line.canonical_unit();
-        let center = sphere.base().position.origin();
-        let radius = sphere.radius();
-        let start = canonical.point - center;
-        let b = 2.0 * canonical.vector.dot(start);
-        let c = start.dot(start) - radius * radius;
-        let discriminant = b * b - 4.0 * c;
-        let line_is_tangent = discriminant <= crate::math::EFF_ZERO;
-        if line_is_tangent {
-            return false;
-        }
-        let crossings_are_apart = discriminant.sqrt() > 2.0 * tolerance;
-        let offset = point - canonical.point;
-        let along = offset.dot(canonical.vector);
-        let vertex_is_on_line = (offset - canonical.vector * along).length() <= tolerance;
-        let vertex_is_on_sphere = ((point - center).length() - radius).abs() <= tolerance;
-        crossings_are_apart && vertex_is_on_line && vertex_is_on_sphere
-    }
-
-    /// A straight edge meets an ellipse in one point when it pierces the ellipse's plane, and
-    /// in two at most when it lies in that plane. The vertex is certified only when the vertex
-    /// lies on both and no other crossing can be within the vertex tolerance of it.
-    fn is_isolated_line_ellipse_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
-        use crate::curve::curve::CurveKind;
-
-        let (Some(line), Some(ellipse)) = (self.edge_curve_kind(first), self.edge_curve_kind(second)) else {
-            return false;
-        };
-        let (CurveKind::Line(line), CurveKind::Ellipse(ellipse)) = (line, ellipse) else {
-            return false;
-        };
-        let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
-            return false;
-        };
-        let Some(tolerance) = self.topology_tolerance(vertex) else {
-            return false;
-        };
-        let canonical = line.canonical_unit();
-        let center = ellipse.position.origin();
-        let x_unit = ellipse.position.x_axis();
-        let y_unit = ellipse.position.y_axis();
-        let normal = ellipse.position.z_axis();
-        let offset = point - canonical.point;
-        let along = offset.dot(canonical.vector);
-        let vertex_is_on_line = (offset - canonical.vector * along).length() <= tolerance;
-        let on_ellipse = |local: crate::math::Vec3| {
-            let u = local.dot(x_unit) / ellipse.radius_x;
-            let v = local.dot(y_unit) / ellipse.radius_y;
-            let smallest = ellipse.radius_x.min(ellipse.radius_y);
-            local.dot(normal).abs() <= tolerance && ((u * u + v * v).sqrt() - 1.0).abs() * smallest <= tolerance
-        };
-        let vertex_is_on_ellipse = on_ellipse(point - center);
-        let line_pierces_plane = canonical.vector.dot(normal).abs() > crate::math::EFF_ZERO;
-        if line_pierces_plane {
-            return vertex_is_on_line && vertex_is_on_ellipse;
-        }
-        let line_is_in_plane = (canonical.point - center).dot(normal).abs() <= tolerance;
-        if !line_is_in_plane {
-            return false;
-        }
-        let local_start = canonical.point - center;
-        let scaled = |vector: crate::math::Vec3| {
-            (vector.dot(x_unit) / ellipse.radius_x, vector.dot(y_unit) / ellipse.radius_y)
-        };
-        let (start_u, start_v) = scaled(local_start);
-        let (step_u, step_v) = scaled(canonical.vector);
-        let a = step_u * step_u + step_v * step_v;
-        let b = 2.0 * (start_u * step_u + start_v * step_v);
-        let c = start_u * start_u + start_v * start_v - 1.0;
-        let discriminant = b * b - 4.0 * a * c;
-        let line_is_tangent = discriminant <= crate::math::EFF_ZERO;
-        if line_is_tangent {
-            return false;
-        }
-        let smallest = ellipse.radius_x.min(ellipse.radius_y);
-        let crossings_are_apart = discriminant.sqrt() / a * smallest > 2.0 * tolerance;
-        crossings_are_apart && vertex_is_on_line && vertex_is_on_ellipse
-    }
-
-    fn edge_curve_kind(&self, edge: H) -> Option<&crate::curve::curve::CurveKind> {
-        if edge.kind != K_EDGE {
-            return None;
-        }
-        self.brep(edge)
-            .and_then(|body| body.edges().get(eid(edge)))
-            .and_then(|edge| edge.curve.as_ref())
-            .map(SmCurve::kind)
-    }
-
-    /// A circle or ellipse crosses a plane at two points at most. The vertex made there is
-    /// certified only when the plane cuts the ellipse transversally (not parallel, not
-    /// tangent), the vertex lies on both, and the two crossings are further apart than the
-    /// vertex tolerance can blur, so the vertex can only be the crossing it sits on.
-    fn is_isolated_ellipse_plane_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
-        use crate::curve::curve::CurveKind;
-        use crate::surface::surface::SurfaceKind;
-
-        let (edge, face) = match (first.kind, second.kind) {
-            (K_EDGE, K_FACE) => (first, second),
-            (K_FACE, K_EDGE) => (second, first),
-            _ => return false,
-        };
-        let curve = self.brep(edge)
-            .and_then(|body| body.edges().get(eid(edge)))
-            .and_then(|edge| edge.curve.as_ref())
-            .map(SmCurve::kind);
-        let surface = self.brep(face)
-            .and_then(|body| body.faces().get(fid(face)))
-            .and_then(|face| face.surface.as_ref())
-            .map(Surface::kind);
-        let (Some(CurveKind::Ellipse(ellipse)), Some(SurfaceKind::Plane(plane))) = (curve, surface) else {
-            return false;
-        };
-        let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
-            return false;
-        };
-        let Some(tolerance) = self.topology_tolerance(vertex) else {
-            return false;
-        };
-        let normal = plane.evaluate_normal();
-        let on_plane = plane.evaluate_point(crate::math::Vec2::new(0.0, 0.0));
-        let center = ellipse.position.origin();
-        let x_axis = ellipse.position.x_axis() * ellipse.radius_x;
-        let y_axis = ellipse.position.y_axis() * ellipse.radius_y;
-        let cos_part = normal.dot(x_axis);
-        let sin_part = normal.dot(y_axis);
-        let offset = normal.dot(center - on_plane);
-        let reach = (cos_part * cos_part + sin_part * sin_part).sqrt();
-        let ellipse_is_parallel = reach <= crate::math::EFF_ZERO;
-        if ellipse_is_parallel {
-            return false;
-        }
-        let cut = -offset / reach;
-        let plane_is_tangent = cut.abs() >= 1.0 - crate::math::EFF_ZERO;
-        let plane_misses = cut.abs() > 1.0;
-        if plane_is_tangent || plane_misses {
-            return false;
-        }
-        let heading = sin_part.atan2(cos_part);
-        let spread = cut.acos();
-        let crossing = |angle: f64| center + x_axis * angle.cos() + y_axis * angle.sin();
-        let one = crossing(heading + spread);
-        let other = crossing(heading - spread);
-        let crossings_are_apart = (one - other).length() > 2.0 * tolerance;
-        let vertex_is_on_plane = normal.dot(point - on_plane).abs() <= tolerance;
-        let vertex_is_on_a_crossing =
-            (point - one).length() <= tolerance || (point - other).length() <= tolerance;
-        crossings_are_apart && vertex_is_on_plane && vertex_is_on_a_crossing
-    }
-
-    /// Two straight edges that are not parallel meet at one point, and only there.
-    fn straight_edges_cross_once(&self, edges: [H; 2]) -> bool {
-        let direction = |edge: H| {
-            let curve = self.brep(edge)?.edges().get(eid(edge))?.curve.as_ref()?;
-            match SmCurve::kind(curve) {
-                crate::curve::curve::CurveKind::Line(line) => Some(line.canonical_unit().vector),
-                _ => None,
+        // The edge's curve over its whole extent: a line is unbounded, so a crossing at the
+        // edge's end is not lost at the end of its interval.
+        let whole = |curve: &SmCurve| match curve.kind() {
+            crate::curve::curve::CurveKind::Line(line) => {
+                let canonical = line.canonical_unit();
+                Some(SmCurve::from(crate::curve::line::Line::create_canonical(
+                    canonical.point,
+                    canonical.vector,
+                )))
             }
+            _ => curve.copy(kernel).ok(),
         };
-        let [Some(first), Some(second)] = edges.map(direction) else {
-            return false;
+        let near = |candidate: &Point3| candidate.distance(point) <= 2.0 * tolerance;
+        let crossings_near_vertex = match (first.kind, second.kind) {
+            (K_EDGE, K_FACE) | (K_FACE, K_EDGE) => {
+                let (edge, face) = if first.kind == K_EDGE { (first, second) } else { (second, first) };
+                let (Some(curve), Some(surface)) = (curve_of(edge), surface_of(face)) else {
+                    return false;
+                };
+                let Ok(detached) = surface.copy(kernel) else { return false };
+                let Some(curve) = whole(curve) else {
+                    return false;
+                };
+                let hits = intersect_curve_surface(kernel, &curve, &detached);
+                let Ok(hits) = hits else {
+                    return false;
+                };
+                let overlaps = !hits.curves.is_empty();
+                if overlaps {
+                    return false;
+                }
+                hits.points.iter().filter(|candidate| near(candidate)).count()
+            }
+            (K_EDGE, K_EDGE) => {
+                let (Some(curve), Some(other)) = (curve_of(first), curve_of(second)) else {
+                    return false;
+                };
+                let (Some(curve), Some(other)) = (whole(curve), whole(other)) else {
+                    return false;
+                };
+                let Ok(hits) = intersect_curves(kernel, &curve, &other, true) else {
+                    return false;
+                };
+                let points = hits.points.unwrap_or_default();
+                points.iter().filter(|candidate| near(candidate)).count()
+            }
+            _ => return false,
         };
-        first.cross(second).length() > crate::math::EFF_ZERO
+        crossings_near_vertex == 1
     }
 }
 
@@ -1089,11 +892,7 @@ impl ProtoBrep<H> for ArenaPair<'_> {
             let [Some(first), Some(second)] = sources else {
                 return Ok(());
             };
-            let proven = self.has_unique_imprint_point([*first, *second])
-                || self.is_isolated_line_cylinder_crossing([*first, *second], occurrence)
-                || self.is_isolated_ellipse_plane_crossing([*first, *second], occurrence)
-                || self.is_isolated_line_sphere_crossing([*first, *second], occurrence)
-                || self.is_isolated_line_ellipse_crossing([*first, *second], occurrence);
+            let proven = self.is_isolated_crossing([*first, *second], occurrence);
             if !proven {
                 return Ok(());
             }

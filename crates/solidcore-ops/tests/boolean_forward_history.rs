@@ -95,3 +95,26 @@ fn sphere_crossings_of_box_edges_are_recorded() {
         assert_eq!(unknown, 0, "three faces {op:?}");
     }
 }
+
+#[test]
+fn cone_crossings_of_box_edges_are_recorded() {
+    // A cone wider than the box at its base: each vertical box edge pierces the cone's
+    // lateral face once, a pair the closed-form crossing gates never covered.
+    let placement = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0, 1.0],
+    ];
+    for op in [BooleanOp::Intersect, BooleanOp::Union, BooleanOp::Subtract] {
+        let cube = seed(Body::seeded_box([0.0; 3], [2.0; 3]).unwrap(), 1);
+        let cone = seed(Body::placed_cone(1.6, 0.6, 3.0, None, &placement).unwrap(), 2);
+        let result = boolean_pair(&cube, &cone, op, true).unwrap();
+        let order = result.inspection_order().unwrap().unwrap();
+        let operands = [HistoryOperand::direct(1), HistoryOperand::direct(2)];
+        let vertices = result.read_operation_history(&order, &operands).unwrap().vertices;
+        let unknown = vertices.iter().filter(|row| matches!(row, HistoryRow::Unknown)).count();
+        assert_eq!(unknown, 0, "{op:?}");
+        assert!(result.volume(1e-6).unwrap() > 0.0, "{op:?}");
+    }
+}
