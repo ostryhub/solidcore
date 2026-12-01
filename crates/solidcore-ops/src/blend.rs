@@ -1181,10 +1181,10 @@ fn done(
         Ok(r) => {
             *b = r;
             if b.attribute_store().has_operation_history() {
-                crate::provenance::record_face_junctions(k, b, crate::provenance::BLEND_JUNCTIONS)?;
                 if let Some(planes) = planes {
                     crate::provenance::record_trimmed_planar_supports(planes, b)?;
                 }
+                crate::provenance::record_face_junctions(k, b, crate::provenance::BLEND_JUNCTIONS)?;
             }
             Ok(())
         }

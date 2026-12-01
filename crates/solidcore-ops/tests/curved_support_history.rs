@@ -50,6 +50,10 @@ fn a_rounded_cylinder_rim_keeps_its_wall_as_a_modified_continuation() {
     // wall, top cap and bottom cap each continue their source; the round is the one new face
     assert_eq!((modified_before, faces), (0, faces_before + 1));
     assert_eq!(modified, faces_before, "wall, top cap and bottom cap are all Modified");
+    let order = cylinder.inspection_order().unwrap().unwrap();
+    let history = cylinder.read_operation_history(&order, &[HistoryOperand::direct(1)]).unwrap();
+    let unknown_rows = history.edges.iter().chain(&history.vertices).filter(|row| matches!(row, HistoryRow::Unknown)).count();
+    assert_eq!(unknown_rows, 0, "the round's seam and its end vertices are named");
     assert_eq!(ancestry_only, 0, "the trimmed wall must not stay ancestry-only");
     assert_eq!(unknown, 0);
     assert!(volume(&cylinder) < before);

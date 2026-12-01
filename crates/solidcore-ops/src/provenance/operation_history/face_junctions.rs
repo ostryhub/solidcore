@@ -18,6 +18,8 @@ pub(crate) struct FaceJunctionPolicy {
     corner: GenerationRole,
     patch: GenerationRole,
     stage: &'static str,
+    /// A closed generated patch's own seam and its end vertices take the patch's parents.
+    names_own_seam: bool,
 }
 
 /// Blend patches and the corner patches of a vertex blend.
@@ -26,6 +28,7 @@ pub(crate) const BLEND_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
     corner: GenerationRole::Corner,
     patch: GenerationRole::Blend,
     stage: "blend_junction_history",
+    names_own_seam: true,
 };
 
 /// The walls and corner caps a rounded Shell constructs.
@@ -34,6 +37,7 @@ pub(crate) const SHELL_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
     corner: GenerationRole::Corner,
     patch: GenerationRole::Side,
     stage: "shell_junction_history",
+    names_own_seam: false,
 };
 
 /// The wall patches a Loft skins between its sections, and its caps.
@@ -42,6 +46,7 @@ pub(crate) const LOFT_JUNCTIONS: FaceJunctionPolicy = FaceJunctionPolicy {
     corner: GenerationRole::Corner,
     patch: GenerationRole::Side,
     stage: "loft_junction_history",
+    names_own_seam: false,
 };
 
 /// What a result face proves about where it came from.
@@ -75,8 +80,18 @@ pub(crate) fn record_face_junctions(
             .iter()
             .filter_map(|(current, pair)| pair.map(|pair| (pair, *current))),
     );
+    let mut seam_ends = Vec::new();
     for (current, pair) in edge_faces {
         kernel.check_cancelled(policy.stage)?;
+        if let Some(tag) = own_seam_tag(result, current, &sources, policy)? {
+            for end in edge::vertices(result, current, None)?.into_iter().flatten() {
+                seam_ends.push(end);
+            }
+            if !has_evidence(result, EntityRef::Edge(current)) {
+                attachments.push((EntityRef::Edge(current), tag));
+            }
+            continue;
+        }
         let Some(pair) = pair else { continue };
         let is_unique_owner = owners.get(&pair).is_some_and(|owner| *owner == Some(current));
         if !is_unique_owner || has_evidence(result, EntityRef::Edge(current)) {
@@ -102,7 +117,8 @@ pub(crate) fn record_face_junctions(
     for (current, faces) in vertex_faces {
         kernel.check_cancelled(policy.stage)?;
         let is_unique_owner = owners.get(&faces).is_some_and(|owner| *owner == Some(current));
-        if faces.len() < 3 || !is_unique_owner || has_evidence(result, EntityRef::Vertex(current)) {
+        let ends_own_seam = seam_ends.contains(&current) && faces.len() >= 2;
+        if !(faces.len() >= 3 || ends_own_seam) || !is_unique_owner || has_evidence(result, EntityRef::Vertex(current)) {
             continue;
         }
         if let Some(tag) = junction_tag(&sources, &faces, policy) {
@@ -116,6 +132,33 @@ pub(crate) fn record_face_junctions(
         })?;
     }
     Ok(())
+}
+
+/// The edge a closed generated patch meets itself along (used twice by that one face): its parents
+/// are the patch's own, the edge it was generated from. Nothing else touches such an edge.
+fn own_seam_tag(
+    body: &Brep,
+    current: solidcore::topology::EdgeId,
+    sources: &BTreeMap<FaceId, FaceSource>,
+    policy: FaceJunctionPolicy,
+) -> Result<Option<HistoryTag>> {
+    if !policy.names_own_seam {
+        return Ok(None);
+    }
+    let [only] = edge::faces(body, current, None)?[..] else {
+        return Ok(None);
+    };
+    let Some(FaceSource::Generated(links)) = sources.get(&only) else {
+        return Ok(None);
+    };
+    if edge::number_face_occurances(body, current, Some(only))? != 2 {
+        return Ok(None);
+    }
+    let mut tag = HistoryTag::default();
+    tag.links.extend(links.iter().cloned());
+    tag.links.sort_unstable();
+    tag.links.dedup();
+    Ok(Some(tag))
 }
 
 fn face_pair(faces: &[FaceId]) -> Option<[FaceId; 2]> {
