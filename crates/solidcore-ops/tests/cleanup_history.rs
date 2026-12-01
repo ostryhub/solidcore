@@ -67,3 +67,20 @@ fn refining_stacked_cylinders_removes_the_seam_and_loop_vertices_without_unknown
     assert_eq!(certified_counts(&joined.refined_topology(true, true).unwrap()), [3, 3, 2]);
     assert_eq!(certified_counts(&joined.refined_topology(false, true).unwrap()), [3, 4, 3]);
 }
+
+// A flush notch splits two of the cube's edges twice. The resident record of each edge is
+// the parent's own earlier record, so neither piece is ambiguous.
+#[test]
+fn a_flush_notch_leaves_no_partial_edge_rows() {
+    let a = seed(Body::seeded_box([-1.0; 3], [2.0; 3]).unwrap(), 1);
+    let t = seed(Body::seeded_box([0.0, 0.0, 1.0], [1.0, 2.0, 1.0]).unwrap(), 2);
+    let d = boolean_pair(&a, &t, BooleanOp::Subtract, false).unwrap();
+    let order = d.inspection_order().unwrap().unwrap();
+    let ops = [HistoryOperand::direct(1), HistoryOperand::direct(2)];
+    let edges = d.read_operation_history(&order, &ops).unwrap().edges;
+    assert_eq!(edges.len(), 16);
+    assert!(!edges.iter().any(|row| matches!(row, HistoryRow::Partial(_) | HistoryRow::Ambiguous)));
+    let split_pieces = edges.iter().filter(|row| matches!(row, HistoryRow::Known(links)
+        if links.len() == 1 && !links[0].split.is_empty())).count();
+    assert_eq!(split_pieces, 4);
+}

@@ -326,7 +326,15 @@ impl HistoryTag {
         // A pre-existing copy of the parent is superseded by the witnessed branch.
         if let Some(other) = resident.filter(|other| *other != self) {
             let mut carried = other.clone();
-            carried.links.retain(|link| !self.links.contains(link));
+            // A resident link naming a source the parent already carries is that source's
+            // earlier, less detailed record, not a second parent.
+            carried.links.retain(|link| {
+                !self.links.iter().any(|own| {
+                    own.body_identity == link.body_identity
+                        && own.kind == link.kind
+                        && own.index == link.index
+                })
+            });
             result.ambiguous |= !carried.links.is_empty();
             result.append(&carried.as_ancestry());
         }
