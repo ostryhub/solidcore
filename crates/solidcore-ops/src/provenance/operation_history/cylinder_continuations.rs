@@ -194,8 +194,9 @@ fn drop_subsumed_ancestry(body: &mut Brep, target: EntityRef) -> Result<()> {
     if tag.links.len() == before {
         return Ok(());
     }
-    // What is left names one source occurrence by one relation: the carried ancestry was the
-    // only other candidate, so nothing is left unattributed.
+    // What is left names one source occurrence by one relation, and every contributor behind
+    // `ambiguous` is in `links`, so dropping the ancestry resolves it. `incomplete` stands for an
+    // untagged contribution that is not in `links`, so it is left as recorded.
     let names_one_source = tag.links.first().is_some_and(|first| {
         tag.links.iter().all(|link| {
             (link.body_identity, link.kind, link.index, link.relation)
@@ -203,7 +204,6 @@ fn drop_subsumed_ancestry(body: &mut Brep, target: EntityRef) -> Result<()> {
         })
     });
     if names_one_source {
-        tag.incomplete = false;
         tag.ambiguous = false;
     }
     attach(body, target, tag)
