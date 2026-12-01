@@ -7,7 +7,7 @@
 use solidcore::FaceId;
 use solidcore_ops::{
     boolean::{boolean_pair, BooleanOp},
-    provenance::{GenerationRole, HistoryOperand, HistoryRelation, HistoryRow},
+    provenance::{Entity, GenerationRole, HistoryOperand, HistoryRelation, HistoryRow},
     split::{grow_planar_limit, split_body_by_sheet, stitch_limit_sheets},
     Body,
 };
@@ -253,10 +253,32 @@ fn probe_cylindrical_limit() {
     let cylinder = Body::placed_cylinder(2.0, 6.0, &placement).unwrap();
     let order = cylinder.inspection_order().unwrap().unwrap();
     cylinder.seed_operation_history(&order, 2).unwrap();
-    let (curved, _) = face_where(&cylinder, |lo, hi| hi[0] - lo[0] > 5.0);
+    let (curved, curved_index) = face_where(&cylinder, |lo, hi| hi[0] - lo[0] > 5.0);
     let result = stop(&source, face, -4.0, &[cylinder.trimmed_limit_sheet(curved).unwrap()]);
-    // The straight edges cross the cylinder twice before the far crossing is discarded, so
-    // the pair is ambiguous at imprint and its four corners stay unrecorded.
+    // Each straight edge crosses the cylinder twice; a corner is recorded only where the
+    // vertex sits on one proven crossing of its edge and the cylinder.
     let counts = report("cylinder", &result, 2);
-    assert_eq!(counts.unknown, [0, 0, 4]);
+    assert_eq!(counts.unknown, [0, 0, 0]);
+    let order = result.inspection_order().unwrap().unwrap();
+    let operands: Vec<_> = (1..=2u64).map(HistoryOperand::direct).collect();
+    let history = result.read_operation_history(&order, &operands).unwrap();
+    let mut corners = 0;
+    for row in &history.vertices {
+        let (HistoryRow::Created { links, .. } | HistoryRow::Known(links) | HistoryRow::Partial(links)) = row else {
+            continue;
+        };
+        let made_by_imprint = links
+            .iter()
+            .any(|link| link.relation == HistoryRelation::Generated(GenerationRole::IntersectionVertex));
+        if !made_by_imprint {
+            continue;
+        }
+        corners += 1;
+        let from_profile = links.iter().any(|link| link.operand == 0 && link.kind == Entity::Vertex);
+        let from_limit_face = links
+            .iter()
+            .any(|link| link.operand == 1 && link.kind == Entity::Face && link.index == curved_index);
+        assert!(from_profile && from_limit_face, "corner links {links:?}");
+    }
+    assert_eq!(corners, 4);
 }

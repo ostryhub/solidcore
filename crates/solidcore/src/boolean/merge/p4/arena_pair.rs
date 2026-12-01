@@ -822,6 +822,63 @@ impl ArenaPair<'_> {
         line.canonical_unit().vector.dot(plane.evaluate_normal()).abs() > crate::math::EFF_ZERO
     }
 
+    /// A straight edge crosses a cylinder face at two points at most. The vertex made there
+    /// is certified only when the line is a transversal secant (not along the axis, not
+    /// tangent), the vertex lies on both the line and the cylinder, and the second crossing
+    /// is further from it than the vertex tolerance can blur, so no other crossing can be it.
+    fn is_isolated_line_cylinder_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
+        use crate::curve::curve::CurveKind;
+        use crate::surface::surface::SurfaceKind;
+
+        let (edge, face) = match (first.kind, second.kind) {
+            (K_EDGE, K_FACE) => (first, second),
+            (K_FACE, K_EDGE) => (second, first),
+            _ => return false,
+        };
+        let line = self.brep(edge)
+            .and_then(|body| body.edges().get(eid(edge)))
+            .and_then(|edge| edge.curve.as_ref())
+            .map(SmCurve::kind);
+        let surface = self.brep(face)
+            .and_then(|body| body.faces().get(fid(face)))
+            .and_then(|face| face.surface.as_ref())
+            .map(Surface::kind);
+        let (Some(CurveKind::Line(line)), Some(SurfaceKind::Cone(cone))) = (line, surface) else {
+            return false;
+        };
+        if !cone.is_cylinder() {
+            return false;
+        }
+        let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
+            return false;
+        };
+        let Some(tolerance) = self.topology_tolerance(vertex) else {
+            return false;
+        };
+        let canonical = line.canonical_unit();
+        let axis = cone.rev.position.z_axis();
+        let origin = cone.rev.position.origin();
+        let radius = cone.base_radius;
+        let across = |vector: crate::math::Vec3| vector - axis * vector.dot(axis);
+        let direction = across(canonical.vector);
+        let start = across(canonical.point - origin);
+        let a = direction.dot(direction);
+        let b = 2.0 * direction.dot(start);
+        let c = start.dot(start) - radius * radius;
+        let discriminant = b * b - 4.0 * a * c;
+        let line_runs_along_axis = a <= crate::math::EFF_ZERO;
+        let line_is_tangent = discriminant <= crate::math::EFF_ZERO;
+        if line_runs_along_axis || line_is_tangent {
+            return false;
+        }
+        let crossings_are_apart = discriminant.sqrt() / a > 2.0 * tolerance;
+        let offset = point - canonical.point;
+        let along = offset.dot(canonical.vector);
+        let vertex_is_on_line = (offset - canonical.vector * along).length() <= tolerance;
+        let vertex_is_on_cylinder = (across(point - origin).length() - radius).abs() <= tolerance;
+        crossings_are_apart && vertex_is_on_line && vertex_is_on_cylinder
+    }
+
     /// Two straight edges that are not parallel meet at one point, and only there.
     fn straight_edges_cross_once(&self, edges: [H; 2]) -> bool {
         let direction = |edge: H| {
@@ -854,7 +911,9 @@ impl ProtoBrep<H> for ArenaPair<'_> {
             let [Some(first), Some(second)] = sources else {
                 return Ok(());
             };
-            if !self.has_unique_imprint_point([*first, *second]) {
+            let proven = self.has_unique_imprint_point([*first, *second])
+                || self.is_isolated_line_cylinder_crossing([*first, *second], occurrence);
+            if !proven {
                 return Ok(());
             }
         }
