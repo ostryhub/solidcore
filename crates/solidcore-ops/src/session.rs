@@ -19,6 +19,14 @@
 //!   the kernel's lock from bodies no panic left half-edited. The callback runs with no lock held
 //!   and under its own panic guard; calling ops from it is refused ([`Error::Reentered`]), as is
 //!   calling ops from inside a kernel call. Ops itself writes nothing and logs nothing.
+//! - **Cancellation:** an application may name a poll function ([`set_cancel_poll`]) that every
+//!   kernel call consults at the kernel's own cancellation points. A call it stops fails with
+//!   [`Error::Cancelled`]. The kernel's caches and random state may then be half-updated, as after
+//!   any failure, so the session replaces the kernel exactly as it does after a panic; a body a
+//!   cancelled call was editing is put back as it came in ([`with_body`]); and a call that updates
+//!   derived caches of its input in place ([`with_cached_body`]) does not observe the poll until it
+//!   has finished, so no body is ever left with a half-built cache. A cancelled call is no failure
+//!   to report: the failure callback is not told of it.
 //! - **The call running now:** [`current_call`] reads it without a lock, for crash reports.
 
 use std::cell::Cell;
@@ -26,7 +34,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use solidcore::kernel::{Kernel, KernelOptions, UpstreamFixes};
+use solidcore::kernel::{CancelToken, Kernel, KernelOptions, UpstreamFixes};
 use solidcore::topology::brep::p3::brep_copy;
 use solidcore::{Brep, SolidError};
 
@@ -36,6 +44,7 @@ use crate::{Error, Result};
 
 static KERNEL: Mutex<Option<Kernel>> = Mutex::new(None);
 static FIXES: Mutex<Option<UpstreamFixes>> = Mutex::new(None);
+static CANCEL_POLL: Mutex<Option<fn() -> bool>> = Mutex::new(None);
 
 /// A failed call, as the failure callback sees it.
 #[derive(Debug)]
@@ -146,6 +155,19 @@ fn current_fixes() -> UpstreamFixes {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .unwrap_or_default()
+}
+
+/// Every kernel call from now on stops, failing with [`Error::Cancelled`], once `poll` returns
+/// `true` (`None`: no poll). The kernel consults it at its cancellation points, so a host that runs
+/// a whole operation in one synchronous call, with no other thread to flip a flag, reads a flag it
+/// shares with the outside (a shared-memory word) from it. It should be cheap and must not call
+/// ops. See the module documentation for what a cancelled call leaves behind.
+pub fn set_cancel_poll(poll: Option<fn() -> bool>) {
+    *CANCEL_POLL.lock().unwrap_or_else(PoisonError::into_inner) = poll;
+}
+
+fn current_cancel_poll() -> Option<fn() -> bool> {
+    *CANCEL_POLL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Installs the failure callback (`None` removes it). It runs with no lock held; a call to ops
@@ -310,6 +332,8 @@ fn run_with<T: Answer>(
     let mut guard = KERNEL.lock().unwrap_or_else(PoisonError::into_inner);
     let k = guard.get_or_insert_with(fresh);
     k.fixes = current_fixes();
+    let poll = current_cancel_poll();
+    k.cancel = poll.map(CancelToken::with_poll);
     set_current(Some(call));
     IN_CALL.with(|d| d.set(d.get() + 1));
     let depth = Depth;
@@ -318,6 +342,13 @@ fn run_with<T: Answer>(
     // the operands as they come in, for a call that consumes them, when someone will read them
     let snapshot = (before && hook.is_some()).then(|| written(k, inputs));
     let caught = catch_unwind(AssertUnwindSafe(|| f(k)));
+    // A cancelled call may leave the kernel's caches and random state half-updated: it is replaced
+    // as after a panic. The poll is asked again only when one is installed.
+    let was_cancelled = poll.is_some()
+        && (matches!(&caught, Ok(Err(e)) if e.is_cancelled()) || k.is_cancelled());
+    if was_cancelled && caught.is_ok() {
+        *guard = Some(replacement(guard.as_ref()));
+    }
     let r = match caught {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(status(e)),
@@ -328,10 +359,13 @@ fn run_with<T: Answer>(
         }
     };
     set_current(None);
+    // a cancelled call is no failure to report
+    let cancelled = Error::Cancelled.to_string();
     let why = match &r {
         Ok(v) => v.refusal(),
         Err(e) => Some(e.to_string()),
-    };
+    }
+    .filter(|why| *why != cancelled);
     let report = why.and_then(|why| {
         let hook = hook?;
         // The kernel the call ran on, or the one that replaced it after a panic; still inside
@@ -519,7 +553,13 @@ pub(crate) fn with_cached_body<T: Answer>(
         if body.is_poisoned() {
             return Ok(Err(unfinished(call)));
         }
-        f(kernel, &mut body.lock()).map(Ok)
+        // The call updates derived caches of the borrowed body in place and nothing puts them
+        // back, so a stop in the middle could leave one half-built: the poll is not observed
+        // until the call has finished.
+        let cancel = kernel.cancel.take();
+        let done = f(kernel, &mut body.lock()).map(Ok);
+        kernel.cancel = cancel;
+        done
     })?
 }
 

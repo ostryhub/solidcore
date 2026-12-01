@@ -1350,6 +1350,7 @@ const fn cancelled_error(operation: &'static str) -> SolidError {
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken {
     flag: Arc<AtomicBool>,
+    poll: Option<fn() -> bool>,
 }
 
 impl CancelToken {
@@ -1357,6 +1358,21 @@ impl CancelToken {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a token that also reports cancelled whenever `poll` returns `true`.
+    ///
+    /// For hosts that run a whole operation inside one synchronous call (a single-threaded WASM
+    /// worker), where no other thread can flip the flag: `poll` reads a flag the host shares
+    /// with the outside (a shared-memory word, say). It is a plain function pointer, so the
+    /// token stays `Send + Sync`; it is called at every cancellation check, so it should be
+    /// cheap. [`Self::cancel`] and [`Self::reset`] keep working on the token's own flag.
+    #[must_use]
+    pub fn with_poll(poll: fn() -> bool) -> Self {
+        Self {
+            flag: Arc::default(),
+            poll: Some(poll),
+        }
     }
 
     /// Signals cancellation (`true`) to every clone of this token.
@@ -1370,11 +1386,11 @@ impl CancelToken {
     }
 
     /// Whether [`Self::cancel`] has been called since construction or the last
-    /// [`Self::reset`].
+    /// [`Self::reset`], or the external poll ([`Self::with_poll`]) reports cancellation.
     #[must_use]
     #[inline]
     pub fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::Relaxed)
+        self.flag.load(Ordering::Relaxed) || self.poll.is_some_and(|poll| poll())
     }
 
     /// Returns `Err(SolidError::Cancelled { operation })` when [`Self::is_cancelled`] is

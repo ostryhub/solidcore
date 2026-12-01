@@ -382,3 +382,83 @@ fn a_status_error_with_a_port_failure_or_cancellation_as_cause_fails_the_call() 
 
     assert!(answer::<()>(Err(SolidError::invalid_input("test::input", "bad"))).is_err());
 }
+
+/// The poll an application names stops a call at the kernel's cancellation points, and what the
+/// stopped call leaves behind is harmless: its operands are as they came in, a body it was editing
+/// is put back, one whose derived caches it updates in place is not interrupted, the kernel is
+/// replaced, the failure callback is not told, and the next call gives the answer it always did.
+#[test]
+fn a_cancelled_call_leaves_nothing_behind() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    use crate::boolean::{boolean_pair, BooleanOp};
+
+    static STOP: AtomicBool = AtomicBool::new(false);
+    static REPORTS: AtomicUsize = AtomicUsize::new(0);
+    fn poll() -> bool {
+        STOP.load(Ordering::SeqCst)
+    }
+
+    in_own_process(
+        "session::tests::a_cancelled_call_leaves_nothing_behind",
+        || {
+            all_fixes();
+            set_cancel_poll(Some(poll));
+            set_failure_hook(Some(Arc::new(|_: &Failure<'_>| {
+                REPORTS.fetch_add(1, Ordering::SeqCst);
+            })));
+            let a = make_box([0.0; 3], [2.0; 3]).unwrap();
+            let b = make_box([1.0; 3], [2.0; 3]).unwrap();
+            let answer = boolean_pair(&a, &b, BooleanOp::Union, true)
+                .unwrap()
+                .counts()
+                .unwrap();
+
+            run("mark the kernel", |k| {
+                k.upstream_ub_passed.push("marker");
+                Ok(())
+            })
+            .unwrap();
+            STOP.store(true, Ordering::SeqCst);
+            let cancelled = boolean_pair(&a, &b, BooleanOp::Union, true);
+            let edited: Result<()> = with_body("edit then stop", &b, |k, brep| {
+                let mut edges = brep.edge_list().to_vec();
+                edges.reverse();
+                brep.set_edge_list(edges)?;
+                k.check_cancelled("test")
+            });
+            let cached: Result<bool> = with_cached_body("cached", &a, |k, _| {
+                k.check_cancelled("test").map(|()| true)
+            });
+            STOP.store(false, Ordering::SeqCst);
+            set_failure_hook(None);
+
+            assert_eq!(cancelled.err(), Some(Error::Cancelled));
+            assert_eq!(edited, Err(Error::Cancelled));
+            assert_eq!(
+                cached,
+                Ok(true),
+                "a cache update in place is not interrupted"
+            );
+            assert_eq!(
+                REPORTS.load(Ordering::SeqCst),
+                0,
+                "a cancel is no failure to report"
+            );
+            assert_eq!(a.counts().unwrap(), [6, 12, 8]);
+            assert_eq!(b.counts().unwrap(), [6, 12, 8]);
+            let marker_gone =
+                run("look for the mark", |k| Ok(k.upstream_ub_passed.is_empty())).unwrap();
+            assert!(
+                marker_gone,
+                "the kernel a cancelled call ran on is replaced"
+            );
+            let again = boolean_pair(&a, &b, BooleanOp::Union, true)
+                .unwrap()
+                .counts()
+                .unwrap();
+            assert_eq!(again, answer);
+            set_cancel_poll(None);
+        },
+    );
+}

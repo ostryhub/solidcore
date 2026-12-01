@@ -218,6 +218,55 @@ fn kernel_cancel_token_send_sync_debug_and_resettable() {
     assert!(k.cancel_token().is_none());
 }
 
+/// A host that cannot flip the flag during one synchronous call (single-threaded WASM) hands the
+/// token a poll of its own shared flag. The poll must stop an operation already under way, not
+/// only one cancelled before it started, and leave the next operation unaffected.
+#[test]
+fn external_poll_stops_a_running_operation() {
+    use std::sync::atomic::AtomicUsize;
+
+    static POLLS: AtomicUsize = AtomicUsize::new(0);
+    static CANCEL_AFTER: AtomicUsize = AtomicUsize::new(usize::MAX);
+    fn poll() -> bool {
+        POLLS.fetch_add(1, Ordering::SeqCst) >= CANCEL_AFTER.load(Ordering::SeqCst)
+    }
+
+    let mut setup = Kernel::default();
+    let box_template =
+        create_box(&mut setup, Point3::new(0.0, 0.0, 0.0), 10.0, 10.0, 10.0).unwrap();
+    let cyl_template = create_cylinder(&mut setup, Point3::new(5.0, 5.0, -1.0), 2.0, 12.0).unwrap();
+    let run = |k: &mut Kernel| {
+        let mut setup_copy = Kernel::default();
+        let a = copy_brep(&mut setup_copy, &box_template, 1);
+        let b = copy_brep(&mut setup_copy, &cyl_template, 2);
+        boolean_difference(k, a, b).map(|mut diff| fingerprint_brep(&mut diff))
+    };
+
+    let mut uncancelled = Kernel::default();
+    uncancelled.set_cancel_token(CancelToken::with_poll(poll));
+    let baseline = run(&mut uncancelled).unwrap();
+    let polls_for_a_full_run = POLLS.load(Ordering::SeqCst);
+    assert!(
+        polls_for_a_full_run > 2,
+        "the operation polls the token while it runs"
+    );
+
+    POLLS.store(0, Ordering::SeqCst);
+    CANCEL_AFTER.store(polls_for_a_full_run / 2, Ordering::SeqCst);
+    let mut cancelled = Kernel::default();
+    cancelled.set_cancel_token(CancelToken::with_poll(poll));
+    assert_cancelled_err("poll turned true mid-operation", run(&mut cancelled));
+    assert!(
+        POLLS.load(Ordering::SeqCst) < polls_for_a_full_run,
+        "the operation stopped instead of running to its end"
+    );
+
+    CANCEL_AFTER.store(usize::MAX, Ordering::SeqCst);
+    let mut after = Kernel::default();
+    after.set_cancel_token(CancelToken::with_poll(poll));
+    assert_eq!(run(&mut after).unwrap(), baseline);
+}
+
 #[test]
 fn boolean_difference_parity_and_cancellation() {
     let mut setup = Kernel::default();
