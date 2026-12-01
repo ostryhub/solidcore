@@ -2197,55 +2197,61 @@ mod tests {
         let mapping = result
             .read_operation_history(&result_order, &[HistoryOperand::direct(1)])
             .expect("history");
-        let edge_links: Vec<_> = mapping
-            .edges
-            .iter()
-            .flat_map(|row| match row {
-                HistoryRow::Created { links, .. } | HistoryRow::Known(links) => links.as_slice(),
-                _ => &[],
-            })
-            .collect();
-        let count = |role| {
-            edge_links
-                .iter()
-                .filter(|l| l.kind == Entity::Edge && l.relation == HistoryRelation::Generated(role))
-                .count()
-        };
-        // Rim roles follow the station each rim lies at: the four rims at the joint (x = 4) are
-        // cross sections, named by both pieces, and none is a cap.
-        let joint_rims: Vec<_> = {
+        // Rim roles follow the station each rim lies at. The start and end rims are `Partial` rows
+        // (their cap faces are built apart from the walls), the joint rims are `Known`; every one
+        // keeps the role links of the piece sweep that made it through the stitch.
+        let rims: Vec<(Vec<[f64; 3]>, Vec<GenerationRole>)> = {
             let brep = result.lock();
             mapping
                 .edges
                 .iter()
                 .enumerate()
-                .filter(|(_, row)| match row {
-                    HistoryRow::Created { links, .. } | HistoryRow::Known(links) => !links.is_empty(),
-                    _ => false,
-                })
-                .map(|(i, row)| {
-                    let ends = edge::vertices(&brep, result_order.edges[i], None).expect("ends");
-                    let x: Vec<f64> = ends.iter().map(|v| vertex::point(&brep, v.expect("vertex")).expect("point").x).collect();
-                    let links = match row {
-                        HistoryRow::Created { links, .. } | HistoryRow::Known(links) => links.clone(),
-                        _ => Vec::new(),
+                .filter_map(|(i, row)| {
+                    let (HistoryRow::Created { links, .. }
+                    | HistoryRow::Known(links)
+                    | HistoryRow::Partial(links)) = row
+                    else {
+                        return None;
                     };
-                    (x, links)
+                    let roles: Vec<_> = links
+                        .iter()
+                        .filter(|l| l.kind == Entity::Edge)
+                        .filter_map(|l| match l.relation {
+                            HistoryRelation::Generated(role) => Some(role),
+                            _ => None,
+                        })
+                        .collect();
+                    if roles.is_empty() {
+                        return None;
+                    }
+                    let ends = edge::vertices(&brep, result_order.edges[i], None).expect("ends");
+                    let points = ends
+                        .iter()
+                        .map(|v| {
+                            let p = vertex::point(&brep, v.expect("vertex")).expect("point");
+                            [p.x, p.y, p.z]
+                        })
+                        .collect();
+                    Some((points, roles))
                 })
                 .collect()
         };
-        assert_eq!(joint_rims.len(), 4);
-        for (x, links) in &joint_rims {
-            assert!(x.iter().all(|x| (x - 4.0).abs() < 1e-8), "linked rim off the joint: {x:?}");
-            assert!(links
-                .iter()
-                .all(|l| l.relation == HistoryRelation::Generated(GenerationRole::CrossSection)));
-        }
-        assert_eq!(count(GenerationRole::CrossSection), 8);
-        // The start and end rims get no role link: the cap faces are built apart from the walls and
-        // the stitch does not carry the wall's rim role onto the merged edge.
-        assert_eq!(count(GenerationRole::FirstCap), 0);
-        assert_eq!(count(GenerationRole::LastCap), 0);
+        let rims_where = |on: &dyn Fn(&[f64; 3]) -> bool| -> Vec<&Vec<GenerationRole>> {
+            rims.iter()
+                .filter(|(points, _)| points.iter().all(|p| on(p)))
+                .map(|(_, roles)| roles)
+                .collect()
+        };
+        let start = rims_where(&|p| p[0].abs() < 1e-8);
+        let joint = rims_where(&|p| (p[0] - 4.0).abs() < 1e-8);
+        let end = rims_where(&|p| (p[1] - 2.0).abs() < 1e-8);
+        assert_eq!(rims.len(), 12, "every linked rim lies at the start, the joint or the end");
+        assert_eq!(start.len(), 4);
+        assert!(start.iter().all(|roles| roles.iter().all(|r| *r == GenerationRole::FirstCap)));
+        assert_eq!(joint.len(), 4);
+        assert!(joint.iter().all(|roles| roles.iter().all(|r| *r == GenerationRole::CrossSection)));
+        assert_eq!(end.len(), 4);
+        assert!(end.iter().all(|roles| roles.iter().all(|r| *r == GenerationRole::LastCap)));
         // Topology is unchanged: a box-section rod along a line and a quarter turn.
         assert_eq!(result.counts().expect("counts"), [10, 20, 12]);
     }
