@@ -190,6 +190,14 @@ pub trait ProtoBrep<O>: ProtoGeometry<O> + ProtoTopology<O> {
     ) -> Result<()> {
         Ok(())
     }
+    /// Records that a newly imprinted edge lies along an existing edge of the other
+    /// operand, which is its only witness.
+    ///
+    /// # Errors
+    /// The owner's construction attribute rejected the evidence.
+    fn record_imprint_coincidence(&mut self, _along: O, _occurrence: O) -> Result<()> {
+        Ok(())
+    }
     /// `SmEdge::GetInterval`.
     fn edge_interval(&self, edge: O) -> Option<Extent1d>;
     /// `SmEdge::GetCurve`: the handle of the edge's curve (`Some(None)` for none).
@@ -1249,6 +1257,20 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
                     edge,
                     crate::geom::object::GenerationRole::FaceIntersection,
                 )?;
+            }
+        }
+
+        // A face imprint beside an existing edge of the other operand: the new edge lies
+        // along that edge, which is its one witness.
+        let along1 = as_kind(self.ed_ref(ed)?.src_topo(1), ClassObjectKind::Edge);
+        let along2 = along_edge2.or(as_kind(self.ed_ref(ed)?.src_topo(2), ClassObjectKind::Edge));
+        let imprinted_beside_edge = [
+            (old_f1.and(new_e1), (type2 == PointClassType::Edge || along_edge2.is_some()).then_some(along2).flatten()),
+            (face2_imprint.and_then(|(_, edge)| edge), (type1 == PointClassType::Edge).then_some(along1).flatten()),
+        ];
+        for (imprinted, along) in imprinted_beside_edge {
+            if let (Some(imprinted), Some(along)) = (imprinted, along) {
+                brep.record_imprint_coincidence(along, imprinted)?;
             }
         }
 

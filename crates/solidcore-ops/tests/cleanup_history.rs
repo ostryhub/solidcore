@@ -79,7 +79,12 @@ fn a_flush_notch_leaves_no_partial_edge_rows() {
     let ops = [HistoryOperand::direct(1), HistoryOperand::direct(2)];
     let edges = d.read_operation_history(&order, &ops).unwrap().edges;
     assert_eq!(edges.len(), 16);
-    assert!(!edges.iter().any(|row| matches!(row, HistoryRow::Partial(_) | HistoryRow::Ambiguous)));
+    // The two footprint edges imprinted on the cube's top face lie along the tool's own
+    // bottom edges, which are their one witness.
+    assert!(edges.iter().all(|row| matches!(row, HistoryRow::Known(_))), "{edges:?}");
+    let along_tool = edges.iter().filter(|row| matches!(row, HistoryRow::Known(links)
+        if links.iter().all(|link| link.operand == 1))).count();
+    assert_eq!(along_tool, 2);
     let split_pieces = edges.iter().filter(|row| matches!(row, HistoryRow::Known(links)
         if links.len() == 1 && !links[0].split.is_empty())).count();
     assert_eq!(split_pieces, 4);

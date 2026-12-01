@@ -877,6 +877,17 @@ impl ArenaPair<'_> {
 }
 
 impl ProtoBrep<H> for ArenaPair<'_> {
+    fn record_imprint_coincidence(&mut self, along: H, occurrence: H) -> crate::Result<()> {
+        use crate::geom::a_object::notify_constructed;
+
+        let both_edges = along.kind == K_EDGE && occurrence.kind == K_EDGE;
+        if !both_edges || !self.attributes.has_operation_history() {
+            return Ok(());
+        }
+        let source = self.keys.object(along.b == 1, EntityRef::Edge(eid(along)));
+        let target = self.keys.object(occurrence.b == 1, EntityRef::Edge(eid(occurrence)));
+        notify_constructed(self.attributes, source, target, crate::geom::object::ConstructionHistory::Ancestry)
+    }
     fn record_imprint_construction(
         &mut self,
         sources: &[Option<H>],
