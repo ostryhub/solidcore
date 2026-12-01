@@ -2,11 +2,13 @@
 
 mod face_junctions;
 mod shell_openings;
+mod support_faces;
 mod surface_edit_topology;
 mod union_boundaries;
 pub(crate) use face_junctions::{BLEND_JUNCTIONS, LOFT_JUNCTIONS, SHELL_JUNCTIONS, record_face_junctions};
 pub(crate) use shell_openings::record_opening_boundaries;
 pub(crate) use surface_edit_topology::record_offset_topology;
+pub(crate) use support_faces::{SourcePlanes, capture_source_planes, record_trimmed_planar_supports};
 pub(crate) use union_boundaries::record_retained_union_edges;
 
 use std::collections::{BTreeMap, BTreeSet};

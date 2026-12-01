@@ -1034,6 +1034,7 @@ fn blend_impl(
             return Ok(Err(Error::Argument));
         }
         let expect = Expect::of(k, b)?;
+        let planes = crate::provenance::capture_source_planes(b)?;
         let mut dropped = vec![false; edges.len()];
         let section: fn(&[f64]) -> Section<'_> = match kind {
             Blend::Round => |s| Section::Round(s),
@@ -1060,7 +1061,7 @@ fn blend_impl(
                 if let Err(e) = pass_or_refuse(k, b, p)? {
                     return Ok(Err(e));
                 }
-                return Ok(done(k, b, expect)?.map(|()| Blended {
+                return Ok(done(k, b, expect, planes.as_ref())?.map(|()| Blended {
                     dropped,
                     holes: Vec::new(),
                 }));
@@ -1108,7 +1109,7 @@ fn blend_impl(
             )? {
                 Ok(made) => {
                     *b = made;
-                    Ok(done(k, b, expect)?.map(|()| Blended {
+                    Ok(done(k, b, expect, planes.as_ref())?.map(|()| Blended {
                         dropped,
                         holes: Vec::new(),
                     }))
@@ -1122,7 +1123,7 @@ fn blend_impl(
             Err(Refused::Error(e)) => return Ok(Err(e)),
         };
         if corners == Corners::Filled {
-            return Ok(done(k, b, expect)?.map(|()| Blended {
+            return Ok(done(k, b, expect, planes.as_ref())?.map(|()| Blended {
                 dropped,
                 holes: Vec::new(),
             }));
@@ -1164,18 +1165,26 @@ fn blend_impl(
             }
             holes.push(hole);
         }
-        Ok(done(k, b, Expect::FACES)?.map(|()| Blended { dropped, holes }))
+        Ok(done(k, b, Expect::FACES, planes.as_ref())?.map(|()| Blended { dropped, holes }))
     })?
 }
 
 /// The result contract on the body in place ([`finish`]).
-fn done(k: &mut Kernel, b: &mut Brep, expect: Expect) -> solidcore::Result<Result<()>> {
+fn done(
+    k: &mut Kernel,
+    b: &mut Brep,
+    expect: Expect,
+    planes: Option<&crate::provenance::SourcePlanes>,
+) -> solidcore::Result<Result<()>> {
     let made = std::mem::take(b);
     Ok(match finish(k, made, expect)? {
         Ok(r) => {
             *b = r;
             if b.attribute_store().has_operation_history() {
                 crate::provenance::record_face_junctions(k, b, crate::provenance::BLEND_JUNCTIONS)?;
+                if let Some(planes) = planes {
+                    crate::provenance::record_trimmed_planar_supports(planes, b)?;
+                }
             }
             Ok(())
         }
@@ -1493,6 +1502,7 @@ fn chamfer_sides_impl(
             }
         }
         let expect = Expect::of(k, b)?;
+        let planes = crate::provenance::capture_source_planes(b)?;
         let p = Pass {
             edges: &picked,
             section: Section::Chamfer {
@@ -1510,7 +1520,7 @@ fn chamfer_sides_impl(
         if let Err(e) = pass_or_refuse(k, b, p)? {
             return Ok(Err(e));
         }
-        done(k, b, expect)
+        done(k, b, expect, planes.as_ref())
     })?
 }
 
@@ -1703,6 +1713,7 @@ fn fillet_variable_impl(
             Err(e) => return Err(e),
         }
         let expect = Expect::of(k, b)?;
+        let planes = crate::provenance::capture_source_planes(b)?;
         let (r0, r1) = (
             radii.first().copied().unwrap_or(0.0),
             radii.last().copied().unwrap_or(0.0),
@@ -1721,7 +1732,7 @@ fn fillet_variable_impl(
         if let Err(e) = pass_or_refuse(k, b, p)? {
             return Ok(Err(e));
         }
-        done(k, b, expect)
+        done(k, b, expect, planes.as_ref())
     })?
 }
 
