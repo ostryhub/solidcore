@@ -15,7 +15,7 @@ use solidcore::geom::attribute::{
 use solidcore::{Brep, EntityRef};
 
 mod operation_history;
-pub(crate) use operation_history::{SourcePlanes, capture_source_planes, record_face_junctions, record_trimmed_planar_supports, BLEND_JUNCTIONS, LOFT_JUNCTIONS, SHELL_JUNCTIONS, record_offset_topology, record_opening_boundaries, record_retained_union_edges};
+pub(crate) use operation_history::{SourceCylinders, capture_source_cylinders, record_cylinder_continuations, SourcePlanes, capture_source_planes, record_face_junctions, record_trimmed_planar_supports, BLEND_JUNCTIONS, LOFT_JUNCTIONS, SHELL_JUNCTIONS, record_offset_topology, record_opening_boundaries, record_retained_union_edges};
 
 pub(crate) use operation_history::record_generated_contribution;
 pub(crate) use operation_history::{has_history_tag, record_generated_path};

@@ -246,6 +246,7 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<()> {
         }
         // a thickened sheet must be a closed solid, whatever the sheet
         let expect = Expect::SOLID;
+        let cylinders = if symmetric { None } else { crate::provenance::capture_source_cylinders(b)? };
         #[allow(
             clippy::float_arithmetic,
             reason = "half the asked thickness back for a symmetric thicken: a choice of parameter"
@@ -258,7 +259,15 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<()> {
             }
         }
         match shell_brep_full(k, b, thickness, &[]) {
-            Ok(made) => replace(k, b, made, expect),
+            Ok(made) => {
+                let replaced = replace(k, b, made, expect)?;
+                if let (Ok(()), Some(cylinders)) = (&replaced, &cylinders) {
+                    if b.attribute_store().has_operation_history() {
+                        crate::provenance::record_cylinder_continuations(cylinders, b)?;
+                    }
+                }
+                Ok(replaced)
+            }
             Err(e) => Ok(Err(status(e))),
         }
     })?

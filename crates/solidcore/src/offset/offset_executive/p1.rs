@@ -1175,6 +1175,7 @@ impl OffsetExecutive {
                             return Ok(wall.face);
                         };
                         super::sheet_wall_history::record(
+                            &*kernel,
                             original_brep, source_edge, offset_brep, offset_edge,
                             wall, original_key, fenv.env,
                         )?;

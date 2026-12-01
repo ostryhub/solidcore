@@ -3,7 +3,7 @@
 
 use solidcore_ops::{
     offset::offset_body_with_history,
-    provenance::{GenerationRole, HistoryOperand, HistoryRelation, HistoryRow},
+    provenance::{Entity, GenerationRole, HistoryOperand, HistoryRelation, HistoryRow},
     Body,
 };
 
@@ -86,4 +86,75 @@ fn arc_offset_of_cylinder_records_rounded_rim_seams() {
         assert!(rim.index == 1 || rim.index == 2);
     }
     assert_eq!(seams, 2);
+}
+
+/// The side face of the cylinder as a sheet, thickened outward by 1.
+fn thickened_cylinder_side() -> (Body, solidcore_ops::Order) {
+    let source = cylinder();
+    let order = source.inspection_order().unwrap().unwrap();
+    let side = (0..order.faces.len())
+        .find(|&index| {
+            let (lo, hi) = source.bounds_for_order(&order, &[index], &[], &[]).unwrap().unwrap();
+            hi[2] - lo[2] > 3.0
+        })
+        .unwrap();
+    let sheet = source.trimmed_limit_sheet(order.faces[side]).unwrap();
+    sheet.seed_operation_history(&sheet.inspection_order().unwrap().unwrap(), 1).unwrap();
+    solidcore_ops::offset::thicken(&sheet, 1.0, false).unwrap();
+    let order = sheet.inspection_order().unwrap().unwrap();
+    (sheet, order)
+}
+
+/// A cylinder's side face thickened outward is a closed wall of the same cylinder, an offset
+/// cylinder, and two annular caps. Every row is recorded: the retained face, rims and seam
+/// continue the source's, the offset face, rims and seam are generated as an offset, and the
+/// caps and their radial edges are generated from the rims and their vertices.
+#[test]
+fn thicken_of_a_cylinder_side_records_continuations_and_offsets() {
+    let (result, order) = thickened_cylinder_side();
+    assert_eq!(result.counts().unwrap(), [4, 8, 4]);
+    let volume = result.volume(1e-6).unwrap();
+    assert!((volume - 20.0 * std::f64::consts::PI).abs() < 1e-3, "volume {volume}");
+    let history = result.read_operation_history(&order, &[HistoryOperand::direct(1)]).unwrap();
+    let (faces, edges, vertices) = (&history.faces, &history.edges, &history.vertices);
+
+    let links_of = |row: &HistoryRow| match row {
+        HistoryRow::Known(links) => links.clone(),
+        other => panic!("every row is known and complete: {other:?}"),
+    };
+    let relation_of = |row: &HistoryRow| {
+        let links = links_of(row);
+        assert!(links.iter().all(|link| link.relation == links[0].relation), "{links:?}");
+        (links[0].kind, links[0].index, links[0].relation)
+    };
+    let (face, edge, vertex) = (Entity::Face, Entity::Edge, Entity::Vertex);
+    let offset = HistoryRelation::Generated(GenerationRole::Offset);
+    let side = HistoryRelation::Generated(GenerationRole::Side);
+
+    assert_eq!(relation_of(&faces[0]), (face, 0, HistoryRelation::Modified));
+    assert_eq!(relation_of(&faces[1]), (face, 0, offset));
+    assert_eq!(relation_of(&faces[2]).2, side);
+    assert_eq!(relation_of(&faces[3]).2, side);
+
+    let seams = [1, 3];
+    for rim in [0, 2] {
+        let (_, source, relation) = relation_of(&edges[rim]);
+        assert_eq!(relation, HistoryRelation::Modified, "retained rim {rim}");
+        assert!([1, 2].contains(&source));
+    }
+    for rim in [4, 5] {
+        let (_, source, relation) = relation_of(&edges[rim]);
+        assert_eq!(relation, offset, "offset rim {rim}");
+        assert!([1, 2].contains(&source));
+    }
+    assert_eq!(relation_of(&edges[seams[0]]), (edge, 0, HistoryRelation::Modified), "retained seam");
+    assert_eq!(relation_of(&edges[seams[1]]), (edge, 0, offset), "offset seam");
+    for radial in [6, 7] {
+        assert_eq!(relation_of(&edges[radial]).2, side, "radial edge {radial}");
+    }
+    for (index, row) in vertices.iter().enumerate() {
+        let expected = if index < 2 { HistoryRelation::Modified } else { offset };
+        assert_eq!(relation_of(row).2, expected, "vertex {index}");
+        assert_eq!(relation_of(row).0, vertex);
+    }
 }

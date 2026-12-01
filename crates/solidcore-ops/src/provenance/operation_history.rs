@@ -1,10 +1,12 @@
 //! Immediate construction evidence carried by one keyed application attribute.
 
+mod cylinder_continuations;
 mod face_junctions;
 mod shell_openings;
 mod support_faces;
 mod surface_edit_topology;
 mod union_boundaries;
+pub(crate) use cylinder_continuations::{SourceCylinders, capture_source_cylinders, record_cylinder_continuations};
 pub(crate) use face_junctions::{BLEND_JUNCTIONS, LOFT_JUNCTIONS, SHELL_JUNCTIONS, record_face_junctions};
 pub(crate) use shell_openings::record_opening_boundaries;
 pub(crate) use surface_edit_topology::record_offset_topology;
