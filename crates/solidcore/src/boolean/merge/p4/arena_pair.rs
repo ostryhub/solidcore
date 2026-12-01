@@ -879,6 +879,123 @@ impl ArenaPair<'_> {
         crossings_are_apart && vertex_is_on_line && vertex_is_on_cylinder
     }
 
+    /// A straight edge crosses a sphere face at two points at most. Certified like the
+    /// cylinder crossing: a transversal secant, the vertex on both, the crossings apart.
+    fn is_isolated_line_sphere_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
+        use crate::curve::curve::CurveKind;
+        use crate::surface::surface::SurfaceKind;
+
+        let (edge, face) = match (first.kind, second.kind) {
+            (K_EDGE, K_FACE) => (first, second),
+            (K_FACE, K_EDGE) => (second, first),
+            _ => return false,
+        };
+        let line = self.brep(edge)
+            .and_then(|body| body.edges().get(eid(edge)))
+            .and_then(|edge| edge.curve.as_ref())
+            .map(SmCurve::kind);
+        let surface = self.brep(face)
+            .and_then(|body| body.faces().get(fid(face)))
+            .and_then(|face| face.surface.as_ref())
+            .map(Surface::kind);
+        let (Some(CurveKind::Line(line)), Some(SurfaceKind::Sphere(sphere))) = (line, surface) else {
+            return false;
+        };
+        let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
+            return false;
+        };
+        let Some(tolerance) = self.topology_tolerance(vertex) else {
+            return false;
+        };
+        let canonical = line.canonical_unit();
+        let center = sphere.base().position.origin();
+        let radius = sphere.radius();
+        let start = canonical.point - center;
+        let b = 2.0 * canonical.vector.dot(start);
+        let c = start.dot(start) - radius * radius;
+        let discriminant = b * b - 4.0 * c;
+        let line_is_tangent = discriminant <= crate::math::EFF_ZERO;
+        if line_is_tangent {
+            return false;
+        }
+        let crossings_are_apart = discriminant.sqrt() > 2.0 * tolerance;
+        let offset = point - canonical.point;
+        let along = offset.dot(canonical.vector);
+        let vertex_is_on_line = (offset - canonical.vector * along).length() <= tolerance;
+        let vertex_is_on_sphere = ((point - center).length() - radius).abs() <= tolerance;
+        crossings_are_apart && vertex_is_on_line && vertex_is_on_sphere
+    }
+
+    /// A straight edge meets an ellipse in one point when it pierces the ellipse's plane, and
+    /// in two at most when it lies in that plane. The vertex is certified only when the vertex
+    /// lies on both and no other crossing can be within the vertex tolerance of it.
+    fn is_isolated_line_ellipse_crossing(&self, [first, second]: [H; 2], vertex: H) -> bool {
+        use crate::curve::curve::CurveKind;
+
+        let (Some(line), Some(ellipse)) = (self.edge_curve_kind(first), self.edge_curve_kind(second)) else {
+            return false;
+        };
+        let (CurveKind::Line(line), CurveKind::Ellipse(ellipse)) = (line, ellipse) else {
+            return false;
+        };
+        let Some(point) = self.brep(vertex).and_then(|body| vx::point(body, vid(vertex)).ok()) else {
+            return false;
+        };
+        let Some(tolerance) = self.topology_tolerance(vertex) else {
+            return false;
+        };
+        let canonical = line.canonical_unit();
+        let center = ellipse.position.origin();
+        let x_unit = ellipse.position.x_axis();
+        let y_unit = ellipse.position.y_axis();
+        let normal = ellipse.position.z_axis();
+        let offset = point - canonical.point;
+        let along = offset.dot(canonical.vector);
+        let vertex_is_on_line = (offset - canonical.vector * along).length() <= tolerance;
+        let on_ellipse = |local: crate::math::Vec3| {
+            let u = local.dot(x_unit) / ellipse.radius_x;
+            let v = local.dot(y_unit) / ellipse.radius_y;
+            let smallest = ellipse.radius_x.min(ellipse.radius_y);
+            local.dot(normal).abs() <= tolerance && ((u * u + v * v).sqrt() - 1.0).abs() * smallest <= tolerance
+        };
+        let vertex_is_on_ellipse = on_ellipse(point - center);
+        let line_pierces_plane = canonical.vector.dot(normal).abs() > crate::math::EFF_ZERO;
+        if line_pierces_plane {
+            return vertex_is_on_line && vertex_is_on_ellipse;
+        }
+        let line_is_in_plane = (canonical.point - center).dot(normal).abs() <= tolerance;
+        if !line_is_in_plane {
+            return false;
+        }
+        let local_start = canonical.point - center;
+        let scaled = |vector: crate::math::Vec3| {
+            (vector.dot(x_unit) / ellipse.radius_x, vector.dot(y_unit) / ellipse.radius_y)
+        };
+        let (start_u, start_v) = scaled(local_start);
+        let (step_u, step_v) = scaled(canonical.vector);
+        let a = step_u * step_u + step_v * step_v;
+        let b = 2.0 * (start_u * step_u + start_v * step_v);
+        let c = start_u * start_u + start_v * start_v - 1.0;
+        let discriminant = b * b - 4.0 * a * c;
+        let line_is_tangent = discriminant <= crate::math::EFF_ZERO;
+        if line_is_tangent {
+            return false;
+        }
+        let smallest = ellipse.radius_x.min(ellipse.radius_y);
+        let crossings_are_apart = discriminant.sqrt() / a * smallest > 2.0 * tolerance;
+        crossings_are_apart && vertex_is_on_line && vertex_is_on_ellipse
+    }
+
+    fn edge_curve_kind(&self, edge: H) -> Option<&crate::curve::curve::CurveKind> {
+        if edge.kind != K_EDGE {
+            return None;
+        }
+        self.brep(edge)
+            .and_then(|body| body.edges().get(eid(edge)))
+            .and_then(|edge| edge.curve.as_ref())
+            .map(SmCurve::kind)
+    }
+
     /// A circle or ellipse crosses a plane at two points at most. The vertex made there is
     /// certified only when the plane cuts the ellipse transversally (not parallel, not
     /// tangent), the vertex lies on both, and the two crossings are further apart than the
@@ -974,7 +1091,9 @@ impl ProtoBrep<H> for ArenaPair<'_> {
             };
             let proven = self.has_unique_imprint_point([*first, *second])
                 || self.is_isolated_line_cylinder_crossing([*first, *second], occurrence)
-                || self.is_isolated_ellipse_plane_crossing([*first, *second], occurrence);
+                || self.is_isolated_ellipse_plane_crossing([*first, *second], occurrence)
+                || self.is_isolated_line_sphere_crossing([*first, *second], occurrence)
+                || self.is_isolated_line_ellipse_crossing([*first, *second], occurrence);
             if !proven {
                 return Ok(());
             }

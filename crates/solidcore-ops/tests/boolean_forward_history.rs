@@ -23,8 +23,12 @@ fn seed(body: Body, id: u64) -> Body {
 }
 
 fn cut_sphere(op: BooleanOp) -> (Body, Vec<HistoryRow>) {
+    cut_sphere_at([1.8, 1.0, 1.0], op)
+}
+
+fn cut_sphere_at(center: [f64; 3], op: BooleanOp) -> (Body, Vec<HistoryRow>) {
     let cube = seed(Body::seeded_box([0.0; 3], [2.0; 3]).unwrap(), 1);
-    let sphere = seed(Body::seeded_sphere([1.8, 1.0, 1.0], 0.6).unwrap(), 2);
+    let sphere = seed(Body::seeded_sphere(center, 0.6).unwrap(), 2);
     let result = boolean_pair(&cube, &sphere, op, true).unwrap();
     let order = result.inspection_order().unwrap().unwrap();
     let operands = [HistoryOperand::direct(1), HistoryOperand::direct(2)];
@@ -66,5 +70,28 @@ fn sphere_seam_crossings_of_a_cutting_plane_are_recorded() {
             BooleanOp::Subtract => 8.0 - 0.670_21,
         };
         assert!((volume - expected).abs() < 2e-3, "{op:?} {volume}");
+    }
+}
+
+#[test]
+fn sphere_crossings_of_box_edges_are_recorded() {
+    // Corner-centred: the box edges pierce the sphere and its seam arc. Three-face cut: the
+    // three box edges at the corner pierce the sphere. None leaves an Unknown vertex.
+    let eighth = 4.0 / 3.0 * std::f64::consts::PI * 0.216 / 8.0;
+    let ball = 4.0 / 3.0 * std::f64::consts::PI * 0.216;
+    for op in [BooleanOp::Intersect, BooleanOp::Union, BooleanOp::Subtract] {
+        let (result, vertices) = cut_sphere_at([0.0; 3], op);
+        let unknown = vertices.iter().filter(|row| matches!(row, HistoryRow::Unknown)).count();
+        assert_eq!(unknown, 0, "corner {op:?}");
+        let expected = match op {
+            BooleanOp::Intersect => eighth,
+            BooleanOp::Union => 8.0 + ball - eighth,
+            BooleanOp::Subtract => 8.0 - eighth,
+        };
+        assert!((result.volume(1e-6).unwrap() - expected).abs() < 2e-3, "corner {op:?}");
+
+        let (_, vertices) = cut_sphere_at([1.8, 1.8, 1.8], op);
+        let unknown = vertices.iter().filter(|row| matches!(row, HistoryRow::Unknown)).count();
+        assert_eq!(unknown, 0, "three faces {op:?}");
     }
 }
