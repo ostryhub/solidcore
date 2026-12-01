@@ -5,50 +5,21 @@
 use std::collections::BTreeMap;
 
 use solidcore::geom::object::{ConstructionHistory, GenerationRole};
-use solidcore::geom::vector3d::{Point3, Vec3};
-use solidcore::surface::surface::SurfaceKind;
+use solidcore::geom::vector3d::Point3;
 use solidcore::topology::{Brep, EdgeId, FaceId, brep::p1, edge, vertex};
 use solidcore::{EntityRef, Result, SolidError};
 
+use super::surface_identity::CurvedSurface;
 use super::surface_edit_topology::{unique_origin, unique_owners};
 use super::{Entity, HistoryRelation, HistoryTag};
 use crate::provenance::{attach, read};
 
 type Origin = (u64, usize);
 
-const DIRECTION_TOLERANCE: f64 = 1e-9;
 const LENGTH_TOLERANCE: f64 = 1e-7;
 
-#[derive(Clone, Copy)]
-struct Cylinder {
-    point: Point3,
-    axis: Vec3,
-    radius: f64,
-}
-
-impl Cylinder {
-    fn of(body: &Brep, face: FaceId) -> Option<Self> {
-        let surface = body.faces().get(face)?.surface.as_ref()?;
-        let SurfaceKind::Cone(cone) = surface.kind() else {
-            return None;
-        };
-        if !cone.is_cylinder() {
-            return None;
-        }
-        let placement = cone.canonical().origin;
-        Some(Self { point: placement.origin(), axis: placement.z_axis(), radius: cone.base_radius() })
-    }
-
-    fn is_same_surface(&self, other: &Self) -> bool {
-        let same_radius = (self.radius - other.radius).abs() <= LENGTH_TOLERANCE * (1.0 + self.radius);
-        let parallel = self.axis.cross(other.axis).length() <= DIRECTION_TOLERANCE;
-        let on_axis = self.axis.cross(other.point - self.point).length() <= LENGTH_TOLERANCE * (1.0 + self.radius);
-        same_radius && parallel && on_axis
-    }
-}
-
 struct SourceCylinder {
-    cylinder: Cylinder,
+    cylinder: CurvedSurface,
     seam: Option<SourceSeam>,
 }
 
@@ -69,7 +40,7 @@ impl SourceCylinders {
             let Some(origin) = unique_origin(source, EntityRef::Face(face), Entity::Face, None) else {
                 continue;
             };
-            let Some(cylinder) = Cylinder::of(source, face) else {
+            let Some(cylinder) = CurvedSurface::cylinder_of(source, face) else {
                 continue;
             };
             let seam = match seams_of(source, face)?.as_slice() {
@@ -137,7 +108,7 @@ pub(crate) fn record_cylinder_continuations(source: &SourceCylinders, result: &m
         };
         let retained = unique_face(result, &faces, |tag| is_only_ancestry_of(tag, *origin))?;
         let retained = retained.filter(|&face| {
-            Cylinder::of(result, face).is_some_and(|cylinder| cylinder.is_same_surface(&owned.cylinder))
+            CurvedSurface::cylinder_of(result, face).is_some_and(|cylinder| cylinder.is_same_surface(&owned.cylinder))
         });
         let displaced = unique_face(result, &faces, |tag| is_only_offset_of(tag, *origin))?;
         if let Some(face) = retained {

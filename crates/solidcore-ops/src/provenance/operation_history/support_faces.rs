@@ -10,6 +10,7 @@ use solidcore::surface::surface::SurfaceKind;
 use solidcore::topology::{Brep, FaceId, brep::p1};
 use solidcore::{EntityRef, Result, SolidError};
 
+use super::surface_identity::CurvedSurface;
 use super::surface_edit_topology::{face_origin, unique_owners};
 use super::{Entity, HistoryRelation, HistoryTag};
 use crate::provenance::{attach, read};
@@ -21,15 +22,28 @@ const NORMAL_TOLERANCE: f64 = 1e-9;
 const OFFSET_TOLERANCE: f64 = 1e-7;
 
 /// The planes of the faces of a body before an operation trims them, by certified origin.
-pub(crate) struct SourcePlanes(BTreeMap<Origin, Option<(Point3, Vec3)>>);
+pub(crate) struct SourcePlanes(BTreeMap<Origin, Option<SourceSurface>>);
+
+#[derive(Clone, Copy)]
+enum SourceSurface {
+    Plane(Point3, Vec3),
+    Curved(CurvedSurface),
+}
 
 impl SourcePlanes {
     pub(crate) fn capture(source: &Brep) -> Result<Self> {
         let planes = p1::faces(source, None)?.into_iter().filter_map(|face| {
             let origin = face_origin(source, face, false)?;
-            Some((origin, plane_of(source, face)))
+            Some((origin, source_surface_of(source, face)))
         });
         Ok(Self(unique_owners(planes).into_iter().map(|(origin, plane)| (origin, plane.flatten())).collect()))
+    }
+}
+
+fn source_surface_of(body: &Brep, face: FaceId) -> Option<SourceSurface> {
+    match plane_of(body, face) {
+        Some((point, normal)) => Some(SourceSurface::Plane(point, normal)),
+        None => CurvedSurface::of(body, face).map(SourceSurface::Curved),
     }
 }
 
@@ -43,7 +57,8 @@ fn plane_of(body: &Brep, face: FaceId) -> Option<(Point3, Vec3)> {
 }
 
 /// Marks as `Modified` each result face that carries only ancestry from one source face when it
-/// lies on that source face's plane with the same normal and no other result face claims that
+/// lies on that source face's surface (plane with the same normal, or the same curved surface
+/// with the same orientation) and no other result face claims that
 /// source face. Any other face is left as the kernel recorded it.
 pub(crate) fn record_trimmed_planar_supports(source: &SourcePlanes, result: &mut Brep) -> Result<()> {
     let faces = p1::faces(result, None)?;
@@ -59,15 +74,19 @@ pub(crate) fn record_trimmed_planar_supports(source: &SourcePlanes, result: &mut
     let mut proven = Vec::new();
     for (face, origin) in origins {
         let is_sole_claimant = claims.get(&origin) == Some(&Some(face));
-        let Some(Some((point, normal))) = source.0.get(&origin) else {
+        let Some(Some(source_surface)) = source.0.get(&origin) else {
             continue;
         };
-        let Some((moved_point, moved_normal)) = plane_of(result, face) else {
-            continue;
+        let is_same_surface = match *source_surface {
+            SourceSurface::Plane(point, normal) => plane_of(result, face).is_some_and(|(moved_point, moved_normal)| {
+                (moved_normal - normal).length() <= NORMAL_TOLERANCE
+                    && normal.dot(moved_point - point).abs() <= OFFSET_TOLERANCE
+            }),
+            SourceSurface::Curved(surface) => {
+                CurvedSurface::of(result, face).is_some_and(|moved| moved.is_same_surface(&surface))
+            }
         };
-        let is_same_plane = (moved_normal - *normal).length() <= NORMAL_TOLERANCE
-            && normal.dot(moved_point - *point).abs() <= OFFSET_TOLERANCE;
-        if is_sole_claimant && is_same_plane {
+        if is_sole_claimant && is_same_surface {
             proven.push(face);
         }
     }

@@ -4,6 +4,7 @@ mod cylinder_continuations;
 mod face_junctions;
 mod shell_openings;
 mod support_faces;
+mod surface_identity;
 mod surface_edit_topology;
 mod union_boundaries;
 pub(crate) use cylinder_continuations::{SourceCylinders, capture_source_cylinders, record_cylinder_continuations};
