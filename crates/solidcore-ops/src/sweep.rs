@@ -1215,12 +1215,34 @@ pub fn sweep_placed_with_history(
                     None => None,
                 };
                 if let Some(walls) = walls {
-                    for wall in walls {
+                    for wall in &walls {
                         let faces = [wall.wall];
                         let profile_edge = sources.profile_edges[wall.profile].edge;
                         contribute(&mut result.brep, &faces, sources.profile.0, EntityRef::Edge(profile_edge), GenerationRole::Side)?;
                         if let Some(rail_edge) = edges[wall.rail] {
                             contribute(&mut result.brep, &faces, source, EntityRef::Edge(rail_edge), GenerationRole::Side)?;
+                        }
+                    }
+                    if !cap {
+                        let rims = translate_history::open_rims(profile, path, r.placements[0], &result.brep, &walls)?;
+                        let profile_body = sources.profile.0.lock();
+                        let rail_body = source.lock();
+                        let mut named = Vec::new();
+                        for rim in rims {
+                            let role = if rim.at_end { GenerationRole::LastCap } else { GenerationRole::FirstCap };
+                            let (Some(rail_edge), profile_edge) = (edges[rim.rail], &sources.profile_edges[rim.profile]) else {
+                                continue;
+                            };
+                            let target = EntityRef::Edge(rim.edge);
+                            crate::provenance::record_generated_contribution(&mut result.brep, &profile_body, EntityRef::Edge(profile_edge.edge), target, role)?;
+                            crate::provenance::record_generated_contribution(&mut result.brep, &rail_body, EntityRef::Edge(rail_edge), target, role)?;
+                            for (from, to) in profile_edge.vertices.into_iter().zip(rim.vertices) {
+                                let (Some(from), false) = (from, named.contains(&to)) else { continue };
+                                named.push(to);
+                                let target = EntityRef::Vertex(to);
+                                crate::provenance::record_generated_contribution(&mut result.brep, &profile_body, EntityRef::Vertex(from), target, role)?;
+                                crate::provenance::record_generated_contribution(&mut result.brep, &rail_body, EntityRef::Edge(rail_edge), target, role)?;
+                            }
                         }
                     }
                     crate::provenance::record_face_junctions(k, &mut result.brep, crate::provenance::LOFT_JUNCTIONS)?;

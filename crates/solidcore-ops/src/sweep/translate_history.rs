@@ -3,7 +3,7 @@
 
 use solidcore::geom::axis2_placement::Axis2Placement;
 use solidcore::geom::vector3d::{Point3, Vec3};
-use solidcore::topology::{edge, face, vertex, Brep, FaceId};
+use solidcore::topology::{edge, face, vertex, Brep, EdgeId, FaceId, VertexId};
 use solidcore::Result;
 
 use super::Curve;
@@ -78,6 +78,62 @@ pub(super) fn wall_sources(
         claimed.push(WallSource { wall, profile: curve, rail });
     }
     Ok(Some(claimed))
+}
+
+/// An open end rim of a translational sweep: the wall edge lying on the placed profile curve at
+/// the first or last station, with its end vertices in the profile curve's end order.
+pub(super) struct OpenRim {
+    pub(super) edge: EdgeId,
+    pub(super) vertices: [VertexId; 2],
+    pub(super) profile: usize,
+    pub(super) rail: usize,
+    pub(super) at_end: bool,
+}
+
+/// The open rims of already-matched walls: a wall on the first path curve has its profile curve's
+/// placed copy at the first station as a boundary edge, a wall on the last path curve at the last
+/// station. A rim not found exactly once is left out.
+pub(super) fn open_rims(
+    profile: &[Curve],
+    path: &[Curve],
+    first_placement: Axis2Placement,
+    result: &Brep,
+    walls: &[WallSource],
+) -> Result<Vec<OpenRim>> {
+    let (Some(stations), Some(profile_ends)) = (
+        stations(path),
+        profile.iter().map(ends).collect::<Option<Vec<_>>>(),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut rims = Vec::new();
+    for wall in walls {
+        for (at_end, rail) in [(false, 0), (true, path.len() - 1)] {
+            if wall.rail != rail {
+                continue;
+            }
+            let station = if at_end { path.len() } else { 0 };
+            let shift = stations[station] - stations[0];
+            let placed = profile_ends[wall.profile].map(|end| first_placement.transform_point(end) + shift);
+            let mut found = Vec::new();
+            for boundary in face::p4::edges(result, wall.wall, None, false, None)? {
+                let [Some(left), Some(right)] = edge::vertices(result, boundary, None)?[..] else {
+                    continue;
+                };
+                let tolerance = COINCIDENT + vertex::tolerance(result, left)? + vertex::tolerance(result, right)?;
+                let (a, b) = (vertex::point(result, left)?, vertex::point(result, right)?);
+                if placed[0].distance(a) <= tolerance && placed[1].distance(b) <= tolerance {
+                    found.push((boundary, [left, right]));
+                } else if placed[0].distance(b) <= tolerance && placed[1].distance(a) <= tolerance {
+                    found.push((boundary, [right, left]));
+                }
+            }
+            if let [(edge, vertices)] = found[..] {
+                rims.push(OpenRim { edge, vertices, profile: wall.profile, rail: wall.rail, at_end });
+            }
+        }
+    }
+    Ok(rims)
 }
 
 /// The two ends of a line or arc; other curves and closed ones have no certain ends here.
@@ -345,9 +401,52 @@ mod tests {
         let (body, history, profile_orders) = run(&case).expect("the kernel accepts the open arc sweep");
         assert_eq!(body.counts().unwrap(), [8, 20, 12]);
         assert_walls_attributed(&body, &history, 8, &profile_orders, &STATIONS);
-        // The four edges and four vertices of each open end rim see a single wall.
-        assert_eq!(unknown(&history.edges), 8);
-        assert_eq!(unknown(&history.vertices), 8);
+        // Each open end rim is named from its profile edge at its station, its corners from the
+        // profile vertex.
+        assert_eq!(unknown(&history.edges), 0);
+        assert_eq!(unknown(&history.vertices), 0);
+        let order = body.inspection_order().unwrap().unwrap();
+        let brep = body.lock();
+        let (mut firsts, mut lasts) = (0, 0);
+        for (index, row) in history.edges.iter().enumerate() {
+            let Some(links) = links(row) else { continue };
+            let role = |wanted| links.iter().any(|l| l.relation == HistoryRelation::Generated(wanted));
+            let (first, last) = (role(GenerationRole::FirstCap), role(GenerationRole::LastCap));
+            if !first && !last {
+                continue;
+            }
+            let (station, tag) = if first { (STATIONS[0], &mut firsts) } else { (STATIONS[2], &mut lasts) };
+            *tag += 1;
+            let profile: Vec<_> = links.iter().filter(|l| l.operand == 0).collect();
+            let [profile] = profile[..] else { panic!("rim without one profile edge: {links:?}") };
+            let curve = profile_orders.iter().position(|&o| o == profile.index).unwrap();
+            let Curve::Line { start, end } = rectangle()[curve] else { unreachable!() };
+            // The rim is the profile curve's placed copy at its station.
+            let [Some(a), Some(b)] = edge::vertices(&brep, order.edges[index], None).unwrap()[..] else { panic!() };
+            let point = |v: VertexId| {
+                let p = vertex::point(&brep, v).unwrap();
+                [p.x, p.y, p.z]
+            };
+            let placed = |p: [f64; 3]| [p[0] + station[0], p[1] + station[1], p[2] + station[2]];
+            let matches = (near(point(a), placed(start)) && near(point(b), placed(end)))
+                || (near(point(a), placed(end)) && near(point(b), placed(start)));
+            assert!(matches, "rim {index} is not the placed profile curve {curve}");
+        }
+        assert_eq!((firsts, lasts), (4, 4));
+        // Every rim corner is linked to a profile vertex under the rim's role.
+        let corners = history
+            .vertices
+            .iter()
+            .filter_map(links)
+            .filter(|links| {
+                links.iter().any(|l| {
+                    l.relation == HistoryRelation::Generated(GenerationRole::FirstCap)
+                        || l.relation == HistoryRelation::Generated(GenerationRole::LastCap)
+                })
+            })
+            .inspect(|links| assert!(links.iter().any(|l| l.operand == 0 && l.kind == Entity::Vertex), "{links:?}"))
+            .count();
+        assert_eq!(corners, 8);
     }
 
     #[test]
