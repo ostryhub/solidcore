@@ -168,6 +168,9 @@ pub struct LinearSweepHistory<'a> {
     pub face: Option<FaceId>,
     /// Source boundary edge for each currently active profile curve.
     pub edges: Vec<LinearSweepCurveSource>,
+    /// Roles of the first and last rim of an open wall; a segmented sweep gives its interior
+    /// joints `CrossSection` and keeps the caps for the true start and end.
+    pub rim_roles: [GenerationRole; 2],
 }
 
 impl LinearSweepHistory<'_> {
@@ -374,10 +377,7 @@ impl LinearSweepHistory<'_> {
         } else {
             [first_rim, last_rim]
         };
-        let rims = rim_sources.into_iter().zip([
-            GenerationRole::FirstCap,
-            GenerationRole::LastCap,
-        ]);
+        let rims = rim_sources.into_iter().zip(self.rim_roles);
         for (edge, role) in rims.clone() {
             if let Some(edge) = edge {
                 result.record_operation_history_between(

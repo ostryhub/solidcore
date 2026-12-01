@@ -19,6 +19,7 @@ use crate::curve::path::{PathShape, PathTolerances, Segment, rotation, segments_
 use crate::error::{EntityRef, Result, SolidError};
 use crate::geom::axis2_placement::Axis2Placement;
 use crate::geom::certified::unit;
+use crate::geom::object::GenerationRole;
 use crate::geom::tol::USE_DEFAULT;
 use crate::geom::vector3d::{Point3, Vec3};
 use crate::kernel::Kernel;
@@ -177,6 +178,20 @@ pub fn sweep_along_segments_with_history(
             source: history.source,
             face: None,
             edges: history.edges.clone(),
+            // Only the whole sweep's start and end are caps; the rim shared with a
+            // neighbouring piece is an intermediate cross section.
+            rim_roles: [
+                if index == 0 {
+                    GenerationRole::FirstCap
+                } else {
+                    GenerationRole::CrossSection
+                },
+                if index + 1 == segments.len() {
+                    GenerationRole::LastCap
+                } else {
+                    GenerationRole::CrossSection
+                },
+            ],
         });
         let mut piece = match *g {
             Segment::Arc {

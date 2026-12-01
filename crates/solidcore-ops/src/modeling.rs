@@ -281,6 +281,7 @@ impl Body {
                 source,
                 face: Some(source_face),
                 edges: edge_owners.into_iter().map(LinearSweepCurveSource::unoriented).collect(),
+                rim_roles: [solidcore::geom::object::GenerationRole::FirstCap, solidcore::geom::object::GenerationRole::LastCap],
             });
             create_linear_sweep_with_history(kernel, &curves, axis, span, true, history)
         })?;
@@ -365,6 +366,7 @@ impl Body {
                     source,
                     face: Some(source_face),
                     edges: edge_owners.into_iter().map(LinearSweepCurveSource::unoriented).collect(),
+                    rim_roles: [solidcore::geom::object::GenerationRole::FirstCap, solidcore::geom::object::GenerationRole::LastCap],
                 });
                 let curves: Vec<_> = curves.iter().map(Some).collect();
                 let result = create_full_rotational_sweep_with_history(

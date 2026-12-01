@@ -821,6 +821,7 @@ pub fn revolve_with_history(
             source,
             face,
             edges,
+            rim_roles: [solidcore::geom::object::GenerationRole::FirstCap, solidcore::geom::object::GenerationRole::LastCap],
         });
         match directed::revolve_with_history(
             k, &made.refs(), v3(origin), v3(axis), degrees, cap, history,
@@ -1000,6 +1001,7 @@ pub fn sweep_placed_with_history(
                         source: &source,
                         face,
                         edges: sources.profile_edges.to_vec(),
+                        rim_roles: [solidcore::geom::object::GenerationRole::FirstCap, solidcore::geom::object::GenerationRole::LastCap],
                     });
                     create_linear_sweep_with_history(k, &refs, l.direction, l.length, cap, history)
                 } else {
@@ -1032,6 +1034,7 @@ pub fn sweep_placed_with_history(
                             source: &source,
                             face,
                             edges: sources.profile_edges.to_vec(),
+                            rim_roles: [solidcore::geom::object::GenerationRole::FirstCap, solidcore::geom::object::GenerationRole::LastCap],
                         });
                         create_rotational_sweep_with_history(
                             k, &refs, a.centre, a.axis, degrees, cap, history,
@@ -1066,6 +1069,7 @@ pub fn sweep_placed_with_history(
                                 source,
                                 face: None,
                                 edges: sources.profile_edges.to_vec(),
+                                rim_roles: [solidcore::geom::object::GenerationRole::FirstCap, solidcore::geom::object::GenerationRole::LastCap],
                             })
                         });
                     let record_segment = |result: &mut Brep, feature, faces: &[FaceId]| {
@@ -2119,5 +2123,100 @@ mod tests {
         let body = loft(&[lower, upper], 1, true).expect("loft");
         assert_eq!(body.counts().expect("counts"), [6, 12, 8]);
         assert!((body.volume(1.0e-3).expect("volume") - 96.0).abs() < 1.0e-6);
+    }
+    /// Only the whole sweep's ends are caps; a rim shared by two pieces of a segmented Follow
+    /// sweep is an intermediate cross section.
+    #[test]
+    fn segment_joint_rims_are_cross_sections_not_caps() {
+        use crate::provenance::{Entity, GenerationRole, HistoryOperand, HistoryRelation, HistoryRow};
+        use solidcore::sweep::api_brep::LinearSweepCurveSource;
+        use solidcore::topology::{edge, face::p4, vertex};
+
+        // The x = 0 face of a unit box is the profile; the path runs 4 along x, then a
+        // quarter turn about z through (4, 2, 0).
+        let source = Body::seeded_box([0.0; 3], [1.0; 3]).expect("box");
+        let order = source.inspection_order().expect("order").expect("seeded");
+        let index = (0..order.faces.len())
+            .find(|i| {
+                let (lo, hi) = source
+                    .bounds_for_order(&order, &[*i], &[], &[])
+                    .expect("bounds")
+                    .expect("face");
+                lo[0].abs() < 1e-8 && hi[0].abs() < 1e-8
+            })
+            .expect("x = 0 face");
+        source.seed_operation_history(&order, 1).expect("seed");
+        let profile_face = order.faces[index];
+        let (profile, sources) = {
+            let brep = source.lock();
+            let ids = p4::edges(&brep, profile_face, None, false, None).expect("edges");
+            let mut curves = Vec::new();
+            for &id in &ids {
+                let ends = edge::vertices(&brep, id, None).expect("ends");
+                let at = |v: Option<solidcore::VertexId>| {
+                    let p = vertex::point(&brep, v.expect("vertex")).expect("point");
+                    [p.x, p.y, p.z]
+                };
+                curves.push(Curve::Line {
+                    start: at(ends[0]),
+                    end: at(ends[1]),
+                });
+            }
+            let sources: Vec<_> = ids.into_iter().map(LinearSweepCurveSource::unoriented).collect();
+            (curves, sources)
+        };
+        let path = vec![
+            Curve::Line {
+                start: [0.0; 3],
+                end: [4.0, 0.0, 0.0],
+            },
+            Curve::Arc {
+                center: [4.0, 2.0, 0.0],
+                axis: [0.0, 0.0, 1.0],
+                reference: [0.0, -1.0, 0.0],
+                radius: 2.0,
+                start: 0.0,
+                end: core::f64::consts::FRAC_PI_2,
+            },
+        ];
+        let rail_edges = [None, None];
+        let (result, _, route) = sweep_placed_with_history(
+            &profile,
+            &path,
+            SweepFrame::Follow,
+            true,
+            Some(SweepHistorySources {
+                profile: (&source, Some(profile_face)),
+                profile_edges: &sources,
+                rail: (&source, &rail_edges),
+            }),
+        )
+        .expect("sweep");
+        assert_eq!(route, SweepRoute::Segments);
+        let result_order = result.inspection_order().expect("order").expect("order");
+        let mapping = result
+            .read_operation_history(&result_order, &[HistoryOperand::direct(1)])
+            .expect("history");
+        let edge_links: Vec<_> = mapping
+            .edges
+            .iter()
+            .flat_map(|row| match row {
+                HistoryRow::Created { links, .. } | HistoryRow::Known(links) => links.as_slice(),
+                _ => &[],
+            })
+            .collect();
+        let count = |role| {
+            edge_links
+                .iter()
+                .filter(|l| l.kind == Entity::Edge && l.relation == HistoryRelation::Generated(role))
+                .count()
+        };
+        // One rim per profile edge at the joint, which is no cap; the start keeps FirstCap.
+        // The sweep's end rim is not named by the walls, so no cap role lands on the joint.
+        assert_eq!(count(GenerationRole::CrossSection), 4);
+        assert_eq!(count(GenerationRole::FirstCap), 4);
+        assert_eq!(count(GenerationRole::LastCap), 0);
+        // Topology is unchanged: a box-section rod along a line and a quarter turn.
+        assert_eq!(result.counts().expect("counts"), [10, 20, 12]);
     }
 }
