@@ -462,3 +462,38 @@ fn a_cancelled_call_leaves_nothing_behind() {
         },
     );
 }
+
+/// The sink an application names is told how far each call is, from 0 again every call, and a
+/// call with no stage tells it nothing.
+#[test]
+fn a_call_tells_the_sink_how_far_it_is() {
+    static TOLD: Mutex<Vec<f64>> = Mutex::new(Vec::new());
+    fn sink(fraction: f64) {
+        TOLD.lock().unwrap().push(fraction);
+    }
+    fn told() -> Vec<f64> {
+        std::mem::take(&mut *TOLD.lock().unwrap())
+    }
+
+    in_own_process(
+        "session::tests::a_call_tells_the_sink_how_far_it_is",
+        || {
+            set_progress_sink(Some(sink));
+            let halfway = |k: &mut Kernel| {
+                k.progress_step(1, 2);
+                k.progress_step(1, 4);
+                Ok(())
+            };
+            run("first", halfway).unwrap();
+            assert_eq!(told(), vec![0.5]);
+            run("second", halfway).unwrap();
+            assert_eq!(told(), vec![0.5], "each call starts from 0");
+            run("quiet", |_| Ok(())).unwrap();
+            assert_eq!(told(), Vec::<f64>::new());
+
+            set_progress_sink(None);
+            run("unheard", halfway).unwrap();
+            assert_eq!(told(), Vec::<f64>::new());
+        },
+    );
+}

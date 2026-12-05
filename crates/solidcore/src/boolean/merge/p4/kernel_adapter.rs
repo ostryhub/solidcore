@@ -67,6 +67,7 @@ fn cache_kernel(k: &Kernel, context: &Context) -> Kernel {
         memoize_curve_caches: k.memoize_curve_caches,
         fixes: k.fixes,
         cancel: k.cancel.clone(),
+        progress: k.progress.clone(),
         notify_records: crate::topology::topology::NotifyRecords::new(),
         blend_net_tolerance: core::cell::Cell::new(k.blend_net_tolerance.get()),
         blend_counts: core::cell::Cell::new(k.blend_counts.get()),

@@ -36,7 +36,7 @@
 //! already holds.
 
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::error::SolidError;
@@ -1408,6 +1408,112 @@ impl CancelToken {
     }
 }
 
+/// Not upstream: the smallest growth of an operation's progress worth telling the host, so
+/// that one operation calls its sink about 200 times at most however long its loops are.
+const PROGRESS_REPORT_STEP: f64 = 1.0 / 200.0;
+
+/// The part of an operation's progress its current stage fills: fractions from `start` to
+/// `start + span`. [`Kernel::enter_progress_stage`] hands out the one to put back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProgressWindow {
+    start: f64,
+    span: f64,
+}
+
+impl ProgressWindow {
+    const WHOLE: Self = Self {
+        start: 0.0,
+        span: 1.0,
+    };
+
+    /// The part `from..to` of this window, both as shares of it from 0 to 1.
+    fn part(self, from: f64, to: f64) -> Self {
+        let from = from.max(0.0).min(1.0);
+        let to = to.max(from).min(1.0);
+        Self {
+            start: self.span.mul_add(from, self.start),
+            span: self.span * (to - from),
+        }
+    }
+}
+
+/// Not upstream: where a running operation tells its host how far it is, as a fraction from 0
+/// to 1 that only grows within one operation. It only observes: no result reads it.
+///
+/// Stages nest ([`Kernel::enter_progress_stage`]), so an operation run inside another reports
+/// into the share its caller gave it and never starts again from 0. A copy of the kernel made
+/// for part of an operation shares the state (a clone), so its loops report into the same
+/// operation. The state is atomics, as [`Kernel::blend_operation_scopes`]: set through the
+/// `&Kernel` the loops hold, and the kernel stays `Send`. Their updates are `Relaxed`: a kernel
+/// runs on one thread at a time, so they order nothing between threads.
+#[derive(Clone, Debug)]
+pub struct Progress {
+    sink: fn(f64),
+    state: Arc<ProgressState>,
+}
+
+/// The window of the current stage and the last fraction told, each an `f64`'s bits.
+#[derive(Debug)]
+struct ProgressState {
+    start: AtomicU64,
+    span: AtomicU64,
+    reported: AtomicU64,
+}
+
+impl Progress {
+    fn new(sink: fn(f64)) -> Self {
+        let whole = ProgressWindow::WHOLE;
+        Self {
+            sink,
+            state: Arc::new(ProgressState {
+                start: AtomicU64::new(whole.start.to_bits()),
+                span: AtomicU64::new(whole.span.to_bits()),
+                reported: AtomicU64::new(0.0_f64.to_bits()),
+            }),
+        }
+    }
+
+    fn window(&self) -> ProgressWindow {
+        ProgressWindow {
+            start: f64::from_bits(self.state.start.load(Ordering::Relaxed)),
+            span: f64::from_bits(self.state.span.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn set_window(&self, window: ProgressWindow) {
+        self.state
+            .start
+            .store(window.start.to_bits(), Ordering::Relaxed);
+        self.state
+            .span
+            .store(window.span.to_bits(), Ordering::Relaxed);
+    }
+
+    fn begin(&self) {
+        self.set_window(ProgressWindow::WHOLE);
+        self.state
+            .reported
+            .store(0.0_f64.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Tells the sink the operation is at `share` of the current window, when that is far
+    /// enough past what it was last told, or the operation has just finished.
+    fn report(&self, share: f64) {
+        let reached = self.window().part(0.0, share);
+        let fraction = reached.start + reached.span;
+        let reported = f64::from_bits(self.state.reported.load(Ordering::Relaxed));
+        let grew_a_step = fraction >= reported + PROGRESS_REPORT_STEP;
+        let just_finished = fraction >= 1.0 && reported < 1.0;
+        if !grew_a_step && !just_finished {
+            return;
+        }
+        self.state
+            .reported
+            .store(fraction.to_bits(), Ordering::Relaxed);
+        (self.sink)(fraction);
+    }
+}
+
 /// Per-session kernel state passed to operations (upstream `SmContext`).
 ///
 /// A `Kernel` is `Send` (it can move between threads) and holds no global state, so
@@ -1456,6 +1562,9 @@ pub struct Kernel {
     /// mutably by the cancelled call (such as mutable `Brep` operands or `Kernel` caches
     /// and RNG state) may have been partly modified, as on any other error return.
     pub cancel: Option<CancelToken>,
+    /// Not upstream: where the running operation reports how far it is (`None` by default:
+    /// nowhere). See [`Progress`]; it changes no result.
+    pub progress: Option<Progress>,
     /// Not upstream: the default-record map of the last `kernel_named_edit`
     /// (`topology::brep::p3`), kept only to reuse its allocation; every edit resets it
     /// to the records of a fresh seeding, so it never carries state between edits.
@@ -1539,6 +1648,7 @@ impl Kernel {
             memoize_curve_caches: !cfg!(feature = "curve-memo-off"),
             fixes: UpstreamFixes::default(),
             cancel: None,
+            progress: None,
             notify_records: crate::topology::topology::NotifyRecords::new(),
             blend_net_tolerance: Cell::new(0.0),
             blend_counts: Cell::new(crate::surface::procedural_blend::BlendCounts::default()),
@@ -1610,6 +1720,59 @@ impl Kernel {
         Ok(())
     }
 
+    /// Names where operations on this kernel report their progress (`None`: nowhere). The
+    /// sink is handed a fraction from 0 to 1 that only grows within one operation, at most
+    /// 201 times an operation. It is a plain function pointer, so the kernel stays `Send`;
+    /// it must be cheap and must not call the kernel.
+    pub fn set_progress_sink(&mut self, sink: Option<fn(f64)>) {
+        self.progress = sink.map(Progress::new);
+    }
+
+    /// Starts an operation's progress: its window is the whole 0 to 1 again. The caller of
+    /// an outermost operation calls this; an operation never calls it for itself, because it
+    /// cannot know whether it runs inside another.
+    pub fn begin_progress(&self) {
+        if let Some(progress) = &self.progress {
+            progress.begin();
+        }
+    }
+
+    /// Reports that `done` of the `total` equal steps of the current stage are finished.
+    /// A loop calls it once a step; with no sink it costs one branch.
+    #[inline]
+    pub fn progress_step(&self, done: usize, total: usize) {
+        let Some(progress) = &self.progress else {
+            return;
+        };
+        if total == 0 {
+            return;
+        }
+        progress.report(done.min(total) as f64 / total as f64);
+    }
+
+    /// Narrows progress to the part `from..to` of the current stage (shares of it, 0 to 1),
+    /// for the work that follows: its steps, and the stages of any operation it calls, fill
+    /// that part. Returns the window to give back to [`Self::leave_progress_stage`].
+    #[must_use = "give the window back to leave_progress_stage when the stage ends"]
+    pub fn enter_progress_stage(&self, from: f64, to: f64) -> ProgressWindow {
+        let Some(progress) = &self.progress else {
+            return ProgressWindow::WHOLE;
+        };
+        let outer = progress.window();
+        progress.set_window(outer.part(from, to));
+        outer
+    }
+
+    /// Ends a stage, however it ended: reports its part filled and puts back the window it
+    /// was entered from, so that a caller that goes on after a failed stage reports rightly.
+    pub fn leave_progress_stage(&self, outer: ProgressWindow) {
+        let Some(progress) = &self.progress else {
+            return;
+        };
+        progress.report(1.0);
+        progress.set_window(outer);
+    }
+
     /// Records that an operation went past upstream undefined behaviour `id` (see
     /// [`Kernel::upstream_ub_passed`]).
     pub fn note_upstream_ub(&mut self, id: &'static str) {
@@ -1650,6 +1813,69 @@ mod tests {
         fn assert_send_sync<T: Send + Sync + Clone + core::fmt::Debug + Default>() {}
         assert_send::<Kernel>();
         assert_send_sync::<CancelToken>();
+    }
+
+    thread_local! {
+        static REPORTED: core::cell::RefCell<Vec<f64>> = const { core::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn record(fraction: f64) {
+        REPORTED.with(|r| r.borrow_mut().push(fraction));
+    }
+
+    fn reported_by(run: impl FnOnce(&Kernel)) -> Vec<f64> {
+        REPORTED.with(|r| r.borrow_mut().clear());
+        let mut k = Kernel::default();
+        k.set_progress_sink(Some(record));
+        k.begin_progress();
+        run(&k);
+        REPORTED.with(|r| r.borrow().clone())
+    }
+
+    #[test]
+    fn progress_steps_fill_the_stage_they_are_in() {
+        let reported = reported_by(|k| {
+            let whole = k.enter_progress_stage(0.0, 0.5);
+            k.progress_step(1, 2);
+            // an operation run inside the stage fills the stage's share, not the whole
+            let inner = k.enter_progress_stage(0.5, 1.0);
+            k.progress_step(1, 2);
+            k.leave_progress_stage(inner);
+            k.leave_progress_stage(whole);
+            k.progress_step(3, 4);
+        });
+        assert_eq!(reported, vec![0.25, 0.375, 0.5, 0.75]);
+    }
+
+    #[test]
+    fn progress_only_grows_and_is_told_in_coarse_steps() {
+        let reported = reported_by(|k| {
+            for done in 0..=100_000 {
+                k.progress_step(done, 100_000);
+            }
+            // a later, lower report is not told
+            k.progress_step(1, 2);
+        });
+        assert!(reported.len() <= 201, "{} reports", reported.len());
+        assert!(reported.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(reported.last(), Some(&1.0));
+    }
+
+    #[test]
+    fn progress_begins_afresh_and_without_a_sink_reports_nothing() {
+        let reported = reported_by(|k| {
+            k.progress_step(1, 1);
+            k.begin_progress();
+            k.progress_step(1, 4);
+            k.progress_step(0, 0);
+        });
+        assert_eq!(reported, vec![1.0, 0.25]);
+
+        let k = Kernel::default();
+        let whole = k.enter_progress_stage(0.2, 0.4);
+        k.progress_step(1, 2);
+        k.leave_progress_stage(whole);
+        assert!(k.progress.is_none());
     }
 
     #[test]

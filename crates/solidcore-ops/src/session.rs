@@ -27,6 +27,9 @@
 //!   derived caches of its input in place ([`with_cached_body`]) does not observe the poll until it
 //!   has finished, so no body is ever left with a half-built cache. A cancelled call is no failure
 //!   to report: the failure callback is not told of it.
+//! - **Progress:** an application may name a sink ([`set_progress_sink`]) that every kernel call
+//!   tells how far it is, as a fraction from 0 to 1 that only grows within the call. Each call
+//!   starts from 0; a call with no long stage tells it nothing.
 //! - **The call running now:** [`current_call`] reads it without a lock, for crash reports.
 
 use std::cell::Cell;
@@ -45,6 +48,7 @@ use crate::{Error, Result};
 static KERNEL: Mutex<Option<Kernel>> = Mutex::new(None);
 static FIXES: Mutex<Option<UpstreamFixes>> = Mutex::new(None);
 static CANCEL_POLL: Mutex<Option<fn() -> bool>> = Mutex::new(None);
+static PROGRESS_SINK: Mutex<Option<fn(f64)>> = Mutex::new(None);
 
 /// A failed call, as the failure callback sees it.
 #[derive(Debug)]
@@ -168,6 +172,18 @@ pub fn set_cancel_poll(poll: Option<fn() -> bool>) {
 
 fn current_cancel_poll() -> Option<fn() -> bool> {
     *CANCEL_POLL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Every kernel call from now on tells `sink` how far it is (`None`: no sink): a fraction from 0
+/// to 1 that only grows within one call, from the kernel's own stages, a couple of hundred times
+/// a call at most. A host that runs a whole operation in one synchronous call writes it where the
+/// outside can read it (a shared-memory word). It should be cheap and must not call ops.
+pub fn set_progress_sink(sink: Option<fn(f64)>) {
+    *PROGRESS_SINK.lock().unwrap_or_else(PoisonError::into_inner) = sink;
+}
+
+fn current_progress_sink() -> Option<fn(f64)> {
+    *PROGRESS_SINK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Installs the failure callback (`None` removes it). It runs with no lock held; a call to ops
@@ -334,6 +350,8 @@ fn run_with<T: Answer>(
     k.fixes = current_fixes();
     let poll = current_cancel_poll();
     k.cancel = poll.map(CancelToken::with_poll);
+    // a new sink state each call: this call's progress starts from 0
+    k.set_progress_sink(current_progress_sink());
     set_current(Some(call));
     IN_CALL.with(|d| d.set(d.get() + 1));
     let depth = Depth;
