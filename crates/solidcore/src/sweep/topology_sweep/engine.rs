@@ -116,6 +116,38 @@ fn check_cancelled(a: &impl SweepAccess, brep: crate::topology::BrepId) -> Resul
     }
 }
 
+/// Not upstream: reports `done` of a pass's `total` steps, the pass filling the part
+/// `share.0..share.1` of the progress of one repetition of the sweep.
+fn report_pass(
+    a: &impl SweepAccess,
+    brep: crate::topology::BrepId,
+    share: (f64, f64),
+    done: usize,
+    total: usize,
+) {
+    if let Ok(k) = a.kernel(brep) {
+        k.progress_step_of_part(share.0, share.1, done, total);
+    }
+}
+/// Not upstream: the passes of repetition `repetition` fill its share of the sweep's
+/// progress from here on; `outer` is the sweep's own window, to give back when it ends.
+fn enter_repetition(
+    a: &impl SweepAccess,
+    brep: crate::topology::BrepId,
+    outer: &mut Option<crate::kernel::ProgressWindow>,
+    repetition: u64,
+    repetitions: u64,
+) {
+    let Ok(k) = a.kernel(brep) else {
+        return;
+    };
+    if let Some(sweep) = outer.take() {
+        k.leave_progress_stage(sweep);
+    }
+    let from = repetition as f64 / repetitions as f64;
+    let to = (repetition + 1) as f64 / repetitions as f64;
+    *outer = Some(k.enter_progress_stage(from, to));
+}
 fn add_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
     if !list.contains(&item) {
         list.push(item);
@@ -298,8 +330,12 @@ impl TopologySweep {
         region: RegionRef,
         vertices: &[Option<VertexRef>],
     ) -> Result<()> {
-        for original in vertices.iter().flatten().copied() {
+        for (done, original) in vertices.iter().enumerate() {
+            let Some(original) = *original else {
+                continue;
+            };
             check_cancelled(a, original.0)?;
+            report_pass(a, original.0, (0.0, 0.05), done, vertices.len());
             if self.get_to_same(Some(v(original))).is_some() {
                 continue;
             }
@@ -317,8 +353,12 @@ impl TopologySweep {
         region: RegionRef,
         vertices: &[Option<VertexRef>],
     ) -> Result<()> {
-        for original in vertices.iter().flatten().copied() {
+        for (done, original) in vertices.iter().enumerate() {
+            let Some(original) = *original else {
+                continue;
+            };
             check_cancelled(a, original.0)?;
+            report_pass(a, original.0, (0.05, 0.1), done, vertices.len());
             if self.get_to_higher(Some(v(original))).is_some() {
                 continue;
             }
@@ -414,8 +454,12 @@ impl TopologySweep {
         edges: &[Option<EdgeRef>],
     ) -> Result<()> {
         a.brep(region.0)?.region(region.1)?;
-        for original in edges.iter().flatten().copied() {
+        for (done, original) in edges.iter().enumerate() {
+            let Some(original) = *original else {
+                continue;
+            };
             check_cancelled(a, original.0)?;
+            report_pass(a, original.0, (0.1, 0.2), done, edges.len());
             if self.get_to_same(Some(e(original))).is_some() {
                 continue;
             }
@@ -648,8 +692,12 @@ impl TopologySweep {
         region: RegionRef,
         edges: &[Option<EdgeRef>],
     ) -> Result<()> {
-        for original in edges.iter().flatten().copied() {
+        for (done, original) in edges.iter().enumerate() {
+            let Some(original) = *original else {
+                continue;
+            };
             check_cancelled(a, original.0)?;
+            report_pass(a, original.0, (0.2, 0.5), done, edges.len());
             if self.get_to_higher(Some(e(original))).is_some() {
                 continue;
             }
@@ -840,8 +888,9 @@ impl TopologySweep {
         region: RegionRef,
         faces: &[Option<FaceRef>],
     ) -> Result<()> {
-        for face in faces {
+        for (done, face) in faces.iter().enumerate() {
             check_cancelled(a, region.0)?;
+            report_pass(a, region.0, (0.5, 1.0), done, faces.len());
             self.sweep_face_same(a, g, region, *face)?;
         }
         Ok(())
@@ -951,6 +1000,7 @@ impl TopologySweep {
         }
         let mut temporary = None;
         let mut wire_temporaries = Vec::new();
+        let mut progress_of_sweep = None;
         let result = (|| {
             if self.do_merge {
                 temporary = Some(a.new_brep(destination_brep)?);
@@ -959,6 +1009,13 @@ impl TopologySweep {
             let mut wire = WireSweep::Absent;
             for repetition in 0..self.repetitions {
                 check_cancelled(a, destination_brep)?;
+                enter_repetition(
+                    a,
+                    destination_brep,
+                    &mut progress_of_sweep,
+                    repetition,
+                    self.repetitions,
+                );
                 if repetition > 0 {
                     targets.update(self)?;
                 }
@@ -1080,6 +1137,9 @@ impl TopologySweep {
             }
             Ok(())
         })();
+        if let (Some(sweep), Ok(k)) = (progress_of_sweep, a.kernel(destination_brep)) {
+            k.leave_progress_stage(sweep);
+        }
         for id in wire_temporaries.into_iter().rev() {
             a.delete_brep(id);
         }
