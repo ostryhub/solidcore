@@ -1741,13 +1741,22 @@ impl Kernel {
     /// A loop calls it once a step; with no sink it costs one branch.
     #[inline]
     pub fn progress_step(&self, done: usize, total: usize) {
+        self.progress_step_of_part(0.0, 1.0, done, total);
+    }
+
+    /// As [`Self::progress_step`], for a loop that fills only the part `from..to` of the
+    /// current stage (shares of it, 0 to 1) and calls no operation that reports for itself:
+    /// one of several passes in a row, each with its share.
+    #[inline]
+    pub fn progress_step_of_part(&self, from: f64, to: f64, done: usize, total: usize) {
         let Some(progress) = &self.progress else {
             return;
         };
         if total == 0 {
             return;
         }
-        progress.report(done.min(total) as f64 / total as f64);
+        let steps_done = done.min(total) as f64 / total as f64;
+        progress.report((to - from).mul_add(steps_done, from));
     }
 
     /// Narrows progress to the part `from..to` of the current stage (shares of it, 0 to 1),

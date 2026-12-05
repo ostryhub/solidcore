@@ -2899,6 +2899,8 @@ impl<O: ClassObject + SolutionObject + Ord> FilletExecutive<O> {
         let mut index = 0;
         while let Some(solver) = self.solvers.get(index).copied() {
             k.check_cancelled(OP)?;
+            // (not upstream: this pass's share of the progress of making the blend's faces)
+            k.progress_step_of_part(0.05, 0.5, index, self.solvers.len());
             if ignore(access.geometry_calculate(k, solver, self))?.is_none() {
                 return self.record_solver_failure(
                     access.geometry_edge(solver)?,
@@ -3258,6 +3260,8 @@ impl<O: ClassObject + SolutionObject + Ord> FilletExecutive<O> {
         let mut index = 0;
         while let Some(corner) = self.corners.get(index).copied() {
             k.check_cancelled(OP)?;
+            // (not upstream: this pass's share of the progress of making the blend's faces)
+            k.progress_step_of_part(0.5, 0.6, index, self.corners.len());
             if ignore(access.edges_adjust_tangent(k, corner, self))?.is_none() {
                 return self.corner_vertex_failure(
                     access,
@@ -3306,6 +3310,8 @@ impl<O: ClassObject + SolutionObject + Ord> FilletExecutive<O> {
         let mut index = 0;
         while let Some(solver) = self.solvers.get(index).copied() {
             k.check_cancelled(OP)?;
+            // (not upstream: this pass's share of the progress of making the blend's faces)
+            k.progress_step_of_part(0.6, 0.7, index, self.solvers.len());
             if ignore(access.rails_trim(k, solver, self))?.is_none() {
                 return self.record_solver_failure(
                     access.geometry_edge(solver)?,
@@ -3408,6 +3414,8 @@ impl<O: ClassObject + SolutionObject + Ord> FilletExecutive<O> {
             let mut index = 0;
             while let Some(solver) = self.solvers.get(index).copied() {
                 k.check_cancelled(OP)?;
+                // (not upstream: this pass's share of the progress of making the blend's faces)
+                k.progress_step_of_part(0.7, 0.8, index, self.solvers.len());
                 if ignore(access.rails_classify(k, solver, &mut adjusted, self))?.is_none() {
                     self.record_solver_failure(
                         access.geometry_edge(solver)?,
@@ -3455,6 +3463,8 @@ impl<O: ClassObject + SolutionObject + Ord> FilletExecutive<O> {
         let mut index = 0;
         while let Some(corner) = self.corners.get(index).copied() {
             k.check_cancelled(OP)?;
+            // (not upstream: this pass's share of the progress of making the blend's faces)
+            k.progress_step_of_part(0.8, 0.87, index, self.corners.len());
             if ignore(access.faces_corner_geometry(k, corner, self))?.is_none() {
                 self.corner_vertex_failure(
                     access,
@@ -3467,6 +3477,8 @@ impl<O: ClassObject + SolutionObject + Ord> FilletExecutive<O> {
         let mut index = 0;
         while let Some(solver) = self.solvers.get(index).copied() {
             k.check_cancelled(OP)?;
+            // (not upstream: this pass's share of the progress of making the blend's faces)
+            k.progress_step_of_part(0.87, 1.0, index, self.solvers.len());
             let tolerance = access.faces_solver_tolerance(solver)?;
             if access.faces_tolerance(k, fillet)? < tolerance
                 && access.faces_tolerance(k, fillet)? < tolerance

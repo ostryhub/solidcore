@@ -757,8 +757,14 @@ impl FilletSession<'_> {
         } else {
             None
         };
-        self.with_filleting_context(k, |session, k| {
+        // (not upstream: making the blend's faces is the first 60% of the progress this call
+        // reports, and putting them into the target, a boolean, the rest)
+        let filleting = k.enter_progress_stage(0.0, 1.0);
+        let filleted = self.with_filleting_context(k, |session, k| {
+            let making = k.enter_progress_stage(0.0, 0.6);
             let made = session.create_fillet_brep(k, error_out.as_deref_mut());
+            k.leave_progress_stage(making);
+            let _merging = k.enter_progress_stage(0.6, 1.0);
             if let Err(error) = &made {
                 // (not upstream, #11360) a failure never leaves the error info unset: a step
                 // that failed without noting why (a rollover's missing classification) notes
@@ -862,7 +868,9 @@ impl FilletSession<'_> {
                 output.assign(&session.executive.error);
             }
             Ok(())
-        })
+        });
+        k.leave_progress_stage(filleting);
+        filleted
     }
 
     fn merge_fillet(&mut self, k: &mut Kernel) -> Result<()> {
