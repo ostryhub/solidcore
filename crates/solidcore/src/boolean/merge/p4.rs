@@ -1685,9 +1685,11 @@ fn manifold_boolean_translated(
     let lock = caller_lock.unwrap_or(&mut local_lock);
     let second = usize::from(kernels.other.is_some());
     // Intersections precede binding the classification mark lock upstream.
-    let intersect = intersector
-        .intersect_insert_relate(kernels, a, b, attributes)
-        .and_then(|()| {
+    // (not upstream: the intersection's and the editing's shares of the boolean's progress)
+    let intersecting = kernels.primary.enter_progress_stage(0.0, 0.7);
+    let intersected = intersector.intersect_insert_relate(kernels, a, b, attributes);
+    kernels.primary.leave_progress_stage(intersecting);
+    let intersect = intersected.and_then(|()| {
             state.intersection_edges.extend(intersector.mapped_edges()?);
             state
                 .intersection_vertices
@@ -1706,6 +1708,7 @@ fn manifold_boolean_translated(
         return Err(error);
     }
     let mut faces = Faces::default();
+    let editing = kernels.primary.enter_progress_stage(0.7, 1.0);
     let result = editing_stages(
         kernels,
         a,
@@ -1719,6 +1722,7 @@ fn manifold_boolean_translated(
         lock,
         &mut faces,
     );
+    kernels.primary.leave_progress_stage(editing);
     if matches!(result, Ok(true)) {
         // Clear() disables restoring the other's editing flag. Deletion and
         // context resets happen while the primary is still editing-enabled,

@@ -1318,7 +1318,11 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         self.proto_topo_mgr = Some(mgr);
 
         // Intersect Topology; if that didn't work, quit before we mess up the Breps.
-        let mut deleted = self.intersect_topology(k, brep)?;
+        // (not upstream: the stages' shares of the progress this call reports)
+        let intersecting = k.enter_progress_stage(0.0, 0.6);
+        let intersected = self.intersect_topology(k, brep);
+        k.leave_progress_stage(intersecting);
+        let mut deleted = intersected?;
 
         // Not upstream unless opted in (`Kernel::fixes.boolean_coincident_strip_drops_crossing`,
         // WR-614, tangency-labs/solidcore#1794): the crossing line of two planes within
@@ -1328,7 +1332,10 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         }
 
         // Resolve Intersections; if that didn't work, quit before we mess up the Breps.
-        deleted.extend(self.resolve_intersections(k, brep)?);
+        let resolving = k.enter_progress_stage(0.6, 0.75);
+        let resolved = self.resolve_intersections(k, brep);
+        k.leave_progress_stage(resolving);
+        deleted.extend(resolved?);
 
         // Imprint Intersections, now we'll modify the Breps. If that didn't work and a
         // failing imprint edited a Brep, the Breps are partly imprinted and no longer
@@ -1338,9 +1345,10 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         // definition without a final vertex, or a MakeEdgeInFace that finds no vertex
         // sector before its first edit) leaves the Breps consistent, and upstream goes on;
         // so does a failing GlueCoincidentBrepVertices (UB-242 addendum, glue failure).
-        let outcome = self
-            .imprint_intersections_reporting_edits(k, brep)
-            .and_then(|o| {
+        let imprinting = k.enter_progress_stage(0.75, 0.95);
+        let imprinted = self.imprint_intersections_reporting_edits(k, brep);
+        k.leave_progress_stage(imprinting);
+        let outcome = imprinted.and_then(|o| {
                 if o.failure_edited {
                     o.status.map(|()| o.deleted)
                 } else {
@@ -1485,8 +1493,10 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             .then(|| SpatialIndex::new(boxes2.iter().copied().map(Some)));
 
         // Finally, the Face-Face intersections.
+        let pairing = k.enter_progress_stage(0.0, 0.8);
         for (ii, &f1) in faces1.iter().enumerate() {
             k.check_cancelled(OP_INTERSECT_TOPOLOGY)?;
+            k.progress_step(ii, faces1.len());
             let pairs: Vec<usize> = match (&pair_search, boxes1.get(ii)) {
                 (Some(search), Some(box1)) => search.boxes_in_box(box1, self.this_approx_tol_3d()),
                 _ => (0..faces2.len()).collect(),
@@ -1666,6 +1676,8 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             }
         }
 
+        k.leave_progress_stage(pairing);
+
         let mgr = self
             .proto_topo_mgr
             .as_mut()
@@ -1673,9 +1685,11 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
 
         // 1. for every ProtoEdge pair - split ProtoEdges at ProtoEdge/ProtoEdge XSects
         // (the list is re-read after each split: splitting appends proto edges)
+        let splitting = k.enter_progress_stage(0.8, 1.0);
         let mut ii = 0usize;
         while ii < mgr.proto_edges().len() {
             k.check_cancelled(OP_INTERSECT_TOPOLOGY)?;
+            k.progress_step(ii, mgr.proto_edges().len());
             let pe1 = *mgr
                 .proto_edges()
                 .get(ii)
@@ -1697,6 +1711,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             }
             ii += 1;
         }
+        k.leave_progress_stage(splitting);
 
         // 2. for every ProtoEdge/ProtoVertex pair - remove edge-less proto vertices
         // coincident with a proto edge (count backward: they are removed from the list)

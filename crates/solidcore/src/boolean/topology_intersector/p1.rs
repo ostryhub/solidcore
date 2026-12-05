@@ -1926,17 +1926,22 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         let mut deleted = Vec::new();
 
         // Resolve every ProtoVertex
+        // (not upstream: proto vertices and proto edges count alike as steps of the progress)
         let pvs = mgr.proto_vertices().to_vec();
-        for pv in pvs {
+        let steps = pvs.len() + mgr.proto_edges().len();
+        for (done, pv) in pvs.into_iter().enumerate() {
             k.check_cancelled("boolean::topology_intersector::p1::resolve_intersections")?;
+            k.progress_step(done, steps);
             // resolve ProtoVertex; a problem only warns
             ignore_soft(mgr.resolve_proto_vertex(k, brep, pv))?;
         }
 
         // Resolve every ProtoEdge
         let pes = mgr.proto_edges().to_vec();
-        for pe in pes {
+        let resolved_vertices = steps.saturating_sub(pes.len());
+        for (done, pe) in pes.into_iter().enumerate() {
             k.check_cancelled("boolean::topology_intersector::p1::resolve_intersections")?;
+            k.progress_step(resolved_vertices + done, steps);
             if let Some(d) = ignore_soft(mgr.resolve_proto_edge(k, brep, pe))? {
                 deleted.extend(d);
             }
@@ -2041,9 +2046,13 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             }
         };
 
+        // (not upstream: proto vertices and proto edges count alike as steps of the progress)
         let pvs = mgr.proto_vertices().to_vec();
-        for pv in pvs {
+        let imprinted_vertices = pvs.len();
+        let steps = imprinted_vertices + mgr.proto_edges().len();
+        for (done, pv) in pvs.into_iter().enumerate() {
             k.check_cancelled("boolean::topology_intersector::p1::imprint_intersections")?;
+            k.progress_step(done, steps);
             // Q: if a PV has more than one VD, do we connect them with a new Edge?
             // A: No: if they're meant to be connected, then there will be a ProtoEdge
             //    indicating that.
@@ -2061,7 +2070,8 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         }
 
         let pes = mgr.proto_edges().to_vec();
-        for pe in pes {
+        for (done, pe) in pes.into_iter().enumerate() {
+            k.progress_step(imprinted_vertices + done, steps);
             let mut jj = 0usize;
             while let Some(&ed) = mgr
                 .proto_edge(pe)

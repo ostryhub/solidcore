@@ -491,6 +491,19 @@ fn a_call_tells_the_sink_how_far_it_is() {
             run("quiet", |_| Ok(())).unwrap();
             assert_eq!(told(), Vec::<f64>::new());
 
+            // a boolean tells its own stages: several fractions, each higher, up to the whole
+            let a = make_box([0.0; 3], [2.0; 3]).unwrap();
+            let b = make_box([1.0; 3], [2.0; 3]).unwrap();
+            told();
+            crate::boolean::boolean_pair(&a, &b, crate::boolean::BooleanOp::Union, true).unwrap();
+            let boolean = told();
+            assert!(boolean.len() >= 3, "{boolean:?}");
+            assert!(
+                boolean.windows(2).all(|pair| pair[0] < pair[1]),
+                "{boolean:?}"
+            );
+            assert_eq!(boolean.last(), Some(&1.0));
+
             set_progress_sink(None);
             run("unheard", halfway).unwrap();
             assert_eq!(told(), Vec::<f64>::new());
