@@ -232,6 +232,119 @@ fn a_trim_runs_over_its_edges_kernel_interval() {
     assert_eq!((p.x, p.y), (1.0, 2.0));
 }
 
+/// An arc's pcurve cut to its edge a hair before one of its own knots (the arc starts at its
+/// circle's seam, as a sketch's circle cut by its neighbours does) has a first piece shorter
+/// than the kernel can tell apart. The trim leaves that piece out, so its knots stay a valid
+/// spline's once the kernel holds the two close knots as one; the arc it draws is the same.
+#[test]
+fn a_trim_leaves_out_a_piece_shorter_than_a_parameters_zero() {
+    let k = k();
+    let start = 3.999_999_999_998_619;
+    let c = Record2::RationalSpline {
+        knots: vec![
+            start,
+            start,
+            start,
+            4.0,
+            4.0,
+            4.451_119_116_011_894,
+            4.451_119_116_011_894,
+            4.451_119_116_011_894,
+        ],
+        homogeneous: vec![
+            [
+                0.783_108_287_620_935_7,
+                -1.536_936_506_308_686,
+                0.999_999_999_999_190_9,
+            ],
+            [
+                0.783_108_287_620_672_6,
+                -1.536_936_506_304_459_3,
+                0.999_999_999_999_595_4,
+            ],
+            [0.783_108_287_620_409_6, -1.536_936_506_300_232_7, 1.0],
+            [
+                0.490_266_419_797_835_3,
+                0.249_803_230_360_730_38,
+                0.867_870_270_042_997_2,
+            ],
+            [
+                -0.669_520_827_646_756_8,
+                1.314_008_518_411_399_2,
+                0.854_953_034_040_181_1,
+            ],
+        ],
+    };
+    let edge = Extent1d::from_raw(start, 4.451_119_116_011_894);
+    let t = uv_trim_on_edge(&c, [edge.min(), edge.max()], &edge, [1.0, 1.0]).unwrap();
+    let crate::curve::curve::CurveKind::BSpline(b) = t.kind() else {
+        panic!("not a B-spline")
+    };
+    let end = edge.max();
+    assert_eq!(
+        b.gw_nurb().unwrap().knots(),
+        &[start, start, start, end, end, end]
+    );
+    let from = at(&k, &t, start);
+    let to = at(&k, &t, end);
+    assert!(
+        (from.x - 0.783_108_287_620_409_6).abs() < 1e-12
+            && (from.y + 1.536_936_506_300_232_7).abs() < 1e-12
+    );
+    assert!(
+        (to.x + 0.783_108_312_378_505_9).abs() < 1e-7
+            && (to.y - 1.536_936_493_689_908_8).abs() < 1e-7
+    );
+}
+
+/// A piece the kernel can tell apart stays, however short, and so does every knot of a pcurve
+/// with no such piece.
+#[test]
+fn a_trim_keeps_every_piece_longer_than_a_parameters_zero() {
+    let c = Record2::Spline {
+        knots: vec![0.0, 0.0, 0.0, 1e-9, 1e-9, 1.0, 1.0, 2.0, 2.0, 2.0],
+        points: vec![
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [2.0, 0.0],
+            [3.0, 1.0],
+            [4.0, 0.0],
+        ],
+    };
+    let edge = Extent1d::from_raw(0.0, 2.0);
+    let t = uv_trim_on_edge(&c, [0.0, 2.0], &edge, [1.0, 1.0]).unwrap();
+    let crate::curve::curve::CurveKind::BSpline(b) = t.kind() else {
+        panic!("not a B-spline")
+    };
+    assert_eq!(
+        b.gw_nurb().unwrap().knots(),
+        &[0.0, 0.0, 0.0, 1e-9, 1e-9, 1.0, 1.0, 2.0, 2.0, 2.0]
+    );
+}
+
+/// A sliver piece in the middle of a pcurve or at its end is left out as the first one is: the
+/// knot that bounds the curve stays, and the neighbours meet at the piece's near point.
+#[test]
+fn a_trim_leaves_out_a_sliver_piece_wherever_it_is() {
+    let k = k();
+    let near_one = 1.0 + 1e-13;
+    let near_two = 2.0 - 1e-13;
+    let c = Record2::Spline {
+        knots: vec![0.0, 0.0, 1.0, near_one, near_two, 2.0, 2.0],
+        points: vec![[0.0, 0.0], [1.0, 1.0], [1.0, 1.0], [2.0, 0.0], [2.0, 0.0]],
+    };
+    let edge = Extent1d::from_raw(0.0, 2.0);
+    let t = uv_trim_on_edge(&c, [0.0, 2.0], &edge, [1.0, 1.0]).unwrap();
+    let crate::curve::curve::CurveKind::BSpline(b) = t.kind() else {
+        panic!("not a B-spline")
+    };
+    assert_eq!(b.gw_nurb().unwrap().knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+    let (middle, end) = (at(&k, &t, 1.0), at(&k, &t, 2.0));
+    assert_eq!((middle.x, middle.y, end.x, end.y), (1.0, 1.0, 2.0, 0.0));
+}
+
 /// A kernel line goes to the record as the kernel holds it, its point and its point plus its
 /// vector, over the STEP parameters of its interval (#3137: as SolidCraft's flat export wrote
 /// it), and back again unchanged.

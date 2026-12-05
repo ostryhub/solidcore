@@ -35,6 +35,7 @@ use crate::error::{Result, SolidError};
 use crate::eval::{Curve as Record, Curve2 as Record2, Frame};
 use crate::geom::axis2_placement::Axis2Placement;
 use crate::geom::extent1d::Extent1d;
+use crate::geom::tol::scaled_zero2;
 use crate::geom::vector3d::{Point3, Vec3};
 use crate::kernel::Kernel;
 use crate::nurbs::b_spline_curve::{BSplineCurve, BSplineCurveForm, CanonicalData, KnotType};
@@ -243,11 +244,13 @@ pub fn uv_trim_on_edge(
                 .collect(),
         ),
     };
-    let n = rows.len();
     let degree = knots
         .len()
-        .checked_sub(n + 1)
+        .checked_sub(rows.len() + 1)
         .ok_or_else(|| bad("too few knots"))?;
+    let (knots, rows) = without_sliver_pieces(knots, rows, degree);
+    let knots = knots.as_slice();
+    let n = rows.len();
     let (Some(&s_lo), Some(&s_hi)) = (knots.get(degree), knots.get(n)) else {
         return Err(bad("too few knots"));
     };
@@ -799,6 +802,66 @@ fn is_clamped(knots: &[f64], degree: usize) -> bool {
             knots.get(i) == Some(&first)
                 && n.checked_sub(1 + i).and_then(|j| knots.get(j)) == Some(&last)
         })
+}
+
+/// A spline without its Bezier pieces shorter than the kernel's zero of a parameter.
+///
+/// A pcurve cut to its edge a hair before one of its own knots (an arc that starts at its
+/// circle's seam, the start vertex projected just short of it) has such a piece. The kernel
+/// holds knots closer than that zero as one knot
+/// ([`fixup_knot_vector`](crate::nurbs::nurbs_crv::fixup_knot_vector)), which would leave this
+/// one with more copies than a spline of its degree can have. The piece covers no parameter
+/// the kernel can tell apart, so it is left out here: the knot that bounds the curve stays,
+/// and the pieces on either side meet at one of the piece's end points.
+///
+/// Only a whole Bezier piece is left out (a full knot at each end), which costs no fitting.
+fn without_sliver_pieces(
+    knots: &[f64],
+    mut rows: Vec<[f64; 4]>,
+    degree: usize,
+) -> (Vec<f64>, Vec<[f64; 4]>) {
+    let (mut unique, mut mults) = compress_knots(knots);
+    let (Some(&first), Some(&last)) = (unique.first(), unique.last()) else {
+        return (knots.to_vec(), rows);
+    };
+    let zero = scaled_zero2(&first, &last);
+    let mut piece = 0;
+    while unique.len() > 2 && piece + 1 < unique.len() {
+        let (starts, ends) = (piece == 0, piece + 2 == unique.len());
+        let full = |at: usize, bounds: bool| mults.get(at) == Some(&(degree + usize::from(bounds)));
+        let is_sliver = unique
+            .get(piece + 1)
+            .zip(unique.get(piece))
+            .is_some_and(|(end, start)| end - start < zero);
+        // The curve's first piece keeps its far point, where the next piece starts; any other
+        // keeps its near point, where the piece before it ends.
+        let dropped = mults
+            .iter()
+            .take(piece + 1)
+            .sum::<usize>()
+            .checked_sub(degree + usize::from(starts))
+            .filter(|from| from + degree <= rows.len());
+        let (true, true, true, Some(dropped)) = (
+            is_sliver,
+            full(piece, starts),
+            full(piece + 1, ends),
+            dropped,
+        ) else {
+            piece += 1;
+            continue;
+        };
+        rows.drain(dropped..dropped + degree);
+        // The bounding knot of the curve stays: its last when the piece ends the curve.
+        let gone = if ends { piece } else { piece + 1 };
+        unique.remove(gone);
+        mults.remove(gone);
+    }
+    let knots = unique
+        .iter()
+        .zip(&mults)
+        .flat_map(|(&t, &m)| std::iter::repeat_n(t, m))
+        .collect();
+    (knots, rows)
 }
 
 /// The distinct knots and their multiplicities.
