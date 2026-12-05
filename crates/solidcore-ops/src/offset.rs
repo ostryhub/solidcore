@@ -83,9 +83,15 @@ fn faces_of(b: &Brep, order: &Order, faces: &[usize]) -> Result<Vec<FaceId>> {
 /// The convex edges extended and the results merged: `SmApiOffsetBrepFull`'s and
 /// `SmApiShellBrepFull`'s offset.
 const fn offset_options(distance: f64) -> OffsetOptions {
+    joined_offset_options(distance, true)
+}
+
+/// The results merged, the convex edges extended to meet (`extend_convex_edges`) or rounded by
+/// an arc about the source edge.
+const fn joined_offset_options(distance: f64, extend_convex_edges: bool) -> OffsetOptions {
     OffsetOptions {
         distance,
-        extend_convex_edges: true,
+        extend_convex_edges,
         merge_results: true,
     }
 }
@@ -98,8 +104,19 @@ fn shell_brep_full(
     distance: f64,
     open: &[FaceId],
 ) -> solidcore::Result<Brep> {
+    joined_shell_brep_full(k, b, distance, true, open)
+}
+
+/// [`shell_brep_full`] with the convex edges extended (`extend_convex_edges`) or rounded.
+fn joined_shell_brep_full(
+    k: &mut Kernel,
+    b: &Brep,
+    distance: f64,
+    extend_convex_edges: bool,
+    open: &[FaceId],
+) -> solidcore::Result<Brep> {
     let options = ShellOptions {
-        offset: offset_options(distance),
+        offset: joined_offset_options(distance, extend_convex_edges),
         create_offset_solid: true,
         merge_sheet_side_walls: true,
     };
@@ -237,6 +254,26 @@ pub fn offset_faces(body: &Body, order: &Order, faces: &[usize], distance: f64) 
 /// [`Error::Argument`] for a thickness not finite, zero or past 1e6, or a body that is a
 /// manifold solid; the kernel's refusals; those of [`finish`].
 pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<()> {
+    thicken_joined(body, thickness, symmetric, true)
+}
+
+/// The sheet `body` thickened by `thickness` along its normals, its convex edges extended to
+/// meet (`extend_convex_edges`, the intersection join) or rounded by an arc about the sheet's
+/// edge (the arc join): a closed solid. At a concave edge both joins give the same solid.
+///
+/// # Errors
+/// Those of [`thicken`].
+pub fn thicken_with_join(body: &Body, thickness: f64, extend_convex_edges: bool) -> Result<()> {
+    thicken_joined(body, thickness, false, extend_convex_edges)
+}
+
+/// [`thicken`] with the convex edges extended (`extend_convex_edges`) or rounded.
+fn thicken_joined(
+    body: &Body,
+    thickness: f64,
+    symmetric: bool,
+    extend_convex_edges: bool,
+) -> Result<()> {
     if !distance_ok(thickness) {
         return Err(Error::Argument);
     }
@@ -253,13 +290,16 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<()> {
         )]
         let back = -0.5 * thickness;
         if symmetric {
-            match offset_brep_simple(k, b, offset_options(back)) {
+            match offset_brep_simple(k, b, joined_offset_options(back, extend_convex_edges)) {
                 Ok(moved) => *b = moved,
                 Err(e) => return Ok(Err(status(e))),
             }
         }
-        match shell_brep_full(k, b, thickness, &[]) {
-            Ok(made) => {
+        match joined_shell_brep_full(k, b, thickness, extend_convex_edges, &[]) {
+            Ok(mut made) => {
+                if !extend_convex_edges {
+                    remove_overlap_flaps(k, &mut made)?;
+                }
                 let replaced = replace(k, b, made, expect)?;
                 if let (Ok(()), Some(cylinders)) = (&replaced, &cylinders) {
                     if b.attribute_store().has_operation_history() {
@@ -271,6 +311,30 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<()> {
             Err(e) => Ok(Err(status(e))),
         }
     })?
+}
+
+/// The faces a rounded-join thickening leaves hanging where the sheet's offset faces overlap
+/// at a concave edge, removed: the kernel's merge splits the two offset faces where they meet
+/// but keeps each one's part beyond the other, open along its far edge. A closed thickened
+/// solid has no edge on one face only, so each face with such an edge goes, until none is left.
+fn remove_overlap_flaps(k: &mut Kernel, b: &mut Brep) -> solidcore::Result<()> {
+    loop {
+        let mut flaps = Vec::new();
+        for face in b.face_list().to_vec() {
+            for edge in solidcore::topology::face::edges(b, face, None, false, None)? {
+                let is_open = solidcore::topology::edge::faces(b, edge, None)?.len() == 1;
+                if is_open {
+                    flaps.push(face);
+                    break;
+                }
+            }
+        }
+        if flaps.is_empty() {
+            return Ok(());
+        }
+        let editing = b.editing_enabled();
+        solidcore::topology::brep::p5::remove_faces(k, b, editing, &flaps)?;
+    }
 }
 
 /// Every face of the sheet `body` moved onto its surface's offset by `distance` along its

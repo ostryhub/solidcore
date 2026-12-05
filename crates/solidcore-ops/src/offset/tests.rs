@@ -7,7 +7,7 @@ use solidcore::geom::extent3d::Extent3d;
 use solidcore::kernel::Kernel;
 use solidcore::query::api_queries::face_bounding_box;
 
-use super::{offset_faces, offset_sheet, shell, thicken};
+use super::{offset_faces, offset_sheet, shell, thicken, thicken_with_join};
 use crate::session::{self, run};
 use crate::{make_box, make_cylinder, make_sphere, Body, Error, Order};
 
@@ -266,6 +266,63 @@ fn a_plate_thickens_and_offsets() {
     thicken(&p, 2.0, true).unwrap();
     assert!(rel(volume(&p), 1200.0) < 1e-9);
     assert_eq!(p.counts().unwrap()[0], 6);
+}
+
+/// The L of a 30 wall and a 20 wall meeting square at (30, 0), each 10 high (the corner line
+/// swept along z).
+fn corner_sheet() -> Body {
+    run("corner", |k| {
+        let points = [
+            solidcore::Vec3::ZERO,
+            solidcore::Vec3::new(30.0, 0.0, 0.0),
+            solidcore::Vec3::new(30.0, 20.0, 0.0),
+        ];
+        let cs: Vec<solidcore::curve::curve::Curve> = points
+            .windows(2)
+            .map(|pair| {
+                solidcore::curve::line::Line::create_line_segment(3, pair[0], pair[1], None)
+                    .map(solidcore::curve::curve::Curve::from)
+            })
+            .collect::<solidcore::Result<_>>()?;
+        let refs: Vec<Option<&solidcore::curve::curve::Curve>> = cs.iter().map(Some).collect();
+        solidcore::sweep::api_brep::create_linear_sweep(
+            k,
+            &refs,
+            solidcore::Vec3::new(0.0, 0.0, 1.0),
+            10.0,
+            false,
+        )
+    })
+    .map(Body::new)
+    .unwrap()
+}
+
+/// Thickened to the outside of its corner, the L's walls meet square with the intersection join
+/// and round by a quarter cylinder about the corner with the arc join; to the inside both joins
+/// give the same solid.
+#[test]
+fn a_thickened_corner_meets_square_or_rounds_by_its_join() {
+    all_fixes();
+    let wall = 2.0;
+    let mut differences = Vec::new();
+    for thickness in [wall, -wall] {
+        let square = corner_sheet();
+        thicken_with_join(&square, thickness, true).unwrap();
+        let round = corner_sheet();
+        thicken_with_join(&round, thickness, false).unwrap();
+        round.to_record().unwrap();
+        differences.push(volume(&square) - volume(&round));
+    }
+    let corner = (1.0 - PI / 4.0) * wall * wall * 10.0;
+    differences.sort_by(f64::total_cmp);
+    assert!(
+        differences[0].abs() < 1e-6,
+        "the inside is the same: {differences:?}"
+    );
+    assert!(
+        rel(differences[1], corner) < 1e-5,
+        "the outside corner rounds: {differences:?}"
+    );
 }
 
 #[test]

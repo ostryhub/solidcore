@@ -1865,6 +1865,53 @@ impl OffsetGeometryCreation {
 
     /// The shared vertex algorithm, also used by the executive's cross-arena adapter.
     #[allow(clippy::too_many_lines)]
+    /// (not upstream) The flat sector between the arc `arc` and its centre `center`: the cap
+    /// of a vertex where one rounded edge cap ends, as the shelling case's.
+    fn arc_sector<O: Copy>(
+        k: &Kernel,
+        brep: &mut impl VertexOffsetBrep<O>,
+        arc: &Curve,
+        center: Point3,
+    ) -> Result<VertexOffsetGeometry<O>> {
+        let point_curve = BSplineCurve::create_degenerate_curve(3, center)?;
+        // Now that we have the curves create the geometry for the surface.
+        // (`*pShellArc` as a `const SmBSplineCurve &`: the callee reads the
+        // ends and the NURB of an arc, which no kind overrides)
+        let arc = b_spline_part(arc)?.ok_or(dangling("arc kind"))?;
+        let trimmed = BSplineSurface::create_trimmed_plane_from_ruled(k, &arc, &point_curve)?;
+        let mut out = VertexOffsetGeometry {
+            trimming_curves: Vec::new(),
+            orients: trimmed.trim_orientations,
+            surface: None,
+        };
+        for c in trimmed.trimming_curves {
+            out.trimming_curves.push(brep.insert_curve(c)?);
+        }
+        out.surface = Some(brep.insert_surface(Surface::from(trimmed.plane))?);
+        Ok(out)
+    }
+
+    /// (not upstream) The cap of a sheet's boundary vertex where one rounded edge cap ends:
+    /// the flat sector between the cap's arc `arc_edge`, centred on the vertex, and the vertex.
+    /// Upstream gives a boundary vertex no cap, which leaves the rounded edge cap's end open
+    /// between the two side walls when a sheet is thickened with rounded joins.
+    pub(crate) fn lamina_vertex_sector_with_backend<O: Copy>(
+        &self,
+        k: &Kernel,
+        brep: &mut impl VertexOffsetBrep<O>,
+        original_vertex: O,
+        arc_edge: O,
+    ) -> Result<VertexOffsetGeometry<O>> {
+        let center = brep.vertex_point(original_vertex)?;
+        let c = brep
+            .edge_curve(arc_edge)?
+            .ok_or(dangling("edge without curve"))?;
+        let arc = vertex_b_spline_kind_of(brep, c)?
+            .ok_or(dangling("bounding curve is not a B-spline curve"))?
+            .clone();
+        Self::arc_sector(k, brep, &arc, center)
+    }
+
     pub(crate) fn vertex_offset_with_backend<O: Copy>(
         &self,
         k: &Kernel,
@@ -2073,23 +2120,8 @@ impl OffsetGeometryCreation {
                         }
                     }
                     if let (Some(arc_idx), 2) = (shell_arc, line_count) {
-                        let point_curve = BSplineCurve::create_degenerate_curve(3, frame.origin())?;
-                        // Now that we have the curves create the geometry for the surface.
-                        // (`*pShellArc` as a `const SmBSplineCurve &`: the callee reads the
-                        // ends and the NURB of an arc, which no kind overrides)
                         let shell_arc = curves.get(arc_idx).ok_or(dangling("arc index"))?;
-                        let shell_arc = b_spline_part(shell_arc)?.ok_or(dangling("arc kind"))?;
-                        let trimmed = BSplineSurface::create_trimmed_plane_from_ruled(
-                            k,
-                            &shell_arc,
-                            &point_curve,
-                        )?;
-                        for c in trimmed.trimming_curves {
-                            out.trimming_curves.push(brep.insert_curve(c)?);
-                        }
-                        out.orients = trimmed.trim_orientations;
-                        out.surface = Some(brep.insert_surface(Surface::from(trimmed.plane))?);
-                        return Ok(out);
+                        return Self::arc_sector(k, brep, shell_arc, frame.origin());
                     }
                 }
 

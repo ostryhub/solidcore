@@ -1766,12 +1766,21 @@ impl OffsetExecutive {
         }
 
         let mut offset_faces = Vec::new();
+        // (not upstream) a sheet's boundary vertex has boundary edges without caps; the caps of
+        // its other edges still need closing where they end on it
+        let lamina = vertex::is_lamina_vertex(original, vertex)?;
         for &edge in &edges {
             let faces = self.edge_to_faces.seconds(edge);
             if faces.is_empty() {
+                if lamina {
+                    continue;
+                }
                 return Ok(VertexOffset::default());
             }
             offset_faces.extend(faces);
+        }
+        if lamina {
+            return self.lamina_vertex_offset(k, original, vertex, point, &offset_faces);
         }
         for face in offset_faces {
             for edge in face_edges(result, face)? {
@@ -1796,6 +1805,47 @@ impl OffsetExecutive {
         }
         // This call is unconditional, even when the vertex has no incident edges.
         self.vertex_offset_geometry(k, original, vertex, &edges_to_blend)
+    }
+
+    /// (not upstream) The cap of the sheet boundary vertex `vertex` at `point`: the flat sector
+    /// closing the one rounded edge cap among `offset_faces` that ends on it, or none (as
+    /// upstream gives a boundary vertex) when no single rounded cap ends there.
+    fn lamina_vertex_offset(
+        &mut self,
+        k: &Kernel,
+        original: &Brep,
+        vertex: VertexId,
+        point: Vec3,
+        offset_faces: &[FaceId],
+    ) -> Result<VertexOffset> {
+        let result = self.required_offset_brep()?;
+        let tol = result.tolerance();
+        let mut arcs = Vec::new();
+        for &face in offset_faces {
+            for edge in face_edges(result, face)? {
+                let curve = bspline_edge_curve(result, edge)?;
+                let Some((frame, _, _, _)) = curve.is_arc(k, 10, tol)? else {
+                    continue;
+                };
+                let is_centred_on_vertex = frame.origin().distance(point) < tol;
+                let is_new = !arcs.contains(&edge);
+                if is_centred_on_vertex && is_new {
+                    arcs.push(edge);
+                }
+            }
+        }
+        let [arc] = arcs.as_slice() else {
+            return Ok(VertexOffset::default());
+        };
+        let creator = OffsetGeometryCreation::new(self.offset_distance, self.approximation_tol_3d);
+        super::vertex::build_lamina_sector(
+            k,
+            &creator,
+            original,
+            vertex,
+            required(self.offset_brep.as_mut())?,
+            *arc,
+        )
     }
 
     fn vertex_offset_geometry(

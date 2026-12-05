@@ -187,3 +187,28 @@ pub(super) fn build(
     )?;
     backend.take_output(made)
 }
+
+/// (not upstream) The flat sector cap of the sheet boundary vertex `vertex`, where the rounded
+/// edge cap bounded by `arc_edge` ends.
+pub(super) fn build_lamina_sector(
+    kernel: &Kernel,
+    creator: &OffsetGeometryCreation,
+    original: &Brep,
+    vertex: VertexId,
+    offset: &mut Brep,
+    arc_edge: EdgeId,
+) -> Result<VertexOffset> {
+    let mut backend = VertexBrep {
+        original,
+        offset,
+        curves: Vec::new(),
+        surface: None,
+    };
+    let made = creator.lamina_vertex_sector_with_backend(
+        kernel,
+        &mut backend,
+        Handle::OriginalVertex(vertex),
+        Handle::OffsetEdge(arc_edge),
+    )?;
+    backend.take_output(made)
+}
