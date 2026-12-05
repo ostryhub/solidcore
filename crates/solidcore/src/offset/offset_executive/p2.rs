@@ -405,7 +405,12 @@ impl OffsetExecutive {
 
             // cpp:217–251: the helper's scope drops any separately retained
             // executive temporary before querying the result's manifold status.
-            let mut shell = run_shell_offset(kernel, original, options, faces, notifications)?;
+            // (not upstream: the offset is the first half of the progress a shell reports, and
+            // the difference that hollows the solid, a boolean, the rest)
+            let offsetting = kernel.enter_progress_stage(0.0, 0.5);
+            let offset = run_shell_offset(kernel, original, options, faces, notifications);
+            kernel.leave_progress_stage(offsetting);
+            let mut shell = offset?;
             // Opt-in (WR-454, #380; tangency-labs/smlib@fbe43bb): an inset of a solid whose
             // offset leaves nothing has no cavity to take away (the difference would hand
             // the input back unhollowed). Its non-empty non-manifold case is the shell
@@ -550,14 +555,17 @@ impl OffsetExecutive {
                 return Ok(shell);
             }
 
-            let mut shell = shell_difference(
+            let hollowing = kernel.enter_progress_stage(0.5, 1.0);
+            let hollowed = shell_difference(
                 kernel,
                 &mut input,
                 shell,
                 options.offset.distance,
                 tolerance,
                 notifications,
-            )?;
+            );
+            kernel.leave_progress_stage(hollowing);
+            let mut shell = hollowed?;
             // (not upstream) a shell of a manifold solid is a manifold solid or a refusal (the
             // ops contract, `finish`): the guard above refuses a shell that is no closed
             // manifold solid where the shell is the result, and this final gate refuses a
@@ -620,8 +628,11 @@ impl OffsetExecutive {
             // (CreateCurvesFromFace resets it); the vertex caps reuse it below.
             let mut loop_points = Vec::new();
             let faces = bp1::faces(original, None)?;
-            for id in faces {
+            let face_count = faces.len();
+            for (done, id) in faces.into_iter().enumerate() {
                 kernel.check_cancelled(OP_SOLID)?;
+                // (not upstream: this pass's share of the offset's progress)
+                kernel.progress_step_of_part(0.0, 0.5, done, face_count);
                 if self.shell_faces().contains(&id) {
                     loop_points =
                         self.copy_shell_face_prefix(kernel, original, id, false, notifications)?;
@@ -652,8 +663,10 @@ impl OffsetExecutive {
             // cpp:684–722: the claimed mark only tags original edge uses here.
             with_mark_lock(kernel, ALL_MARKS, |kernel, mark_type| {
                 let mut marked = BTreeSet::new();
-                for &edgeuse in &offset_edgeuses {
+                for (done, &edgeuse) in offset_edgeuses.iter().enumerate() {
                     kernel.check_cancelled(OP_SOLID)?;
+                    // (not upstream: this pass's share of the offset's progress)
+                    kernel.progress_step_of_part(0.5, 0.7, done, offset_edgeuses.len());
                     marked.insert(edgeuse);
                     let mut radial = required(eu::radial(original, edgeuse)?, OP_SOLID)?;
                     if marked.contains(&radial) {
@@ -685,8 +698,10 @@ impl OffsetExecutive {
 
             // cpp:745–753: ruled side walls for lamina edges (SE).
             if self.create_offset_solid() {
-                for &edgeuse in &offset_edgeuses {
+                for (done, &edgeuse) in offset_edgeuses.iter().enumerate() {
                     kernel.check_cancelled(OP_SOLID)?;
+                    // (not upstream: this pass's share of the offset's progress)
+                    kernel.progress_step_of_part(0.7, 0.8, done, offset_edgeuses.len());
                     let edge = required(eu::edge(original, edgeuse)?, OP_SOLID)?;
                     if eu::edge_is_lamina(original, edge)? {
                         let mut stores = NotificationStores {
@@ -708,8 +723,12 @@ impl OffsetExecutive {
             }
 
             // cpp:776–846: vertex caps, in GetVertices order (SER).
-            for vertex in bp1::vertices(original, None)? {
+            let vertices = bp1::vertices(original, None)?;
+            let vertex_count = vertices.len();
+            for (done, vertex) in vertices.into_iter().enumerate() {
                 kernel.check_cancelled(OP_SOLID)?;
+                // (not upstream: this pass's share of the offset's progress)
+                kernel.progress_step_of_part(0.8, 0.9, done, vertex_count);
                 let cap = self.build_offset_of_vertex(kernel, original, Some(vertex))?;
                 let Some(surface) = cap.surface else {
                     continue;
@@ -784,8 +803,11 @@ impl OffsetExecutive {
         self.check_resolvable(OP_EXTENDED, original)?;
         self.allocate_offset_brep(kernel, notifications)?;
         let faces = bp1::faces(original, None)?;
-        for id in faces {
+        let face_count = faces.len();
+        for (done, id) in faces.into_iter().enumerate() {
             kernel.check_cancelled(OP_EXTENDED)?;
+            // (not upstream: this pass's share of the offset's progress)
+            kernel.progress_step_of_part(0.0, 0.4, done, face_count);
             if self.shell_faces().contains(&id) {
                 // DoExtendedOffset builds no vertex caps from these loop points.
                 let _ = self.copy_shell_face_prefix(kernel, original, id, true, notifications)?;
@@ -806,8 +828,10 @@ impl OffsetExecutive {
             // TrimExtendedEdge, which also looks across collapsed faces).
             let mut unbridged = 0_usize;
             if !self.collapsed_faces.is_empty() {
-                for &edgeuse in &mapped {
+                for (done, &edgeuse) in mapped.iter().enumerate() {
                     kernel.check_cancelled(OP_EXTENDED)?;
+                    // (not upstream: this pass's share of the offset's progress)
+                    kernel.progress_step_of_part(0.4, 0.5, done, mapped.len());
                     let Some(radial) = eu::radial(original, edgeuse)? else {
                         continue;
                     };
@@ -889,8 +913,10 @@ impl OffsetExecutive {
                 };
 
             if self.extend_convex_edges() {
-                for &edgeuse in &mapped {
+                for (done, &edgeuse) in mapped.iter().enumerate() {
                     kernel.check_cancelled(OP_EXTENDED)?;
+                    // (not upstream: this pass's share of the offset's progress)
+                    kernel.progress_step_of_part(0.5, 0.6, done, mapped.len());
                     let radial = required(eu::radial(original, edgeuse)?, OP_EXTENDED)?;
                     // (WR-346: mated across it above)
                     if self.radial_face_collapsed(original, radial)? {
@@ -931,8 +957,10 @@ impl OffsetExecutive {
             }
 
             let mut deferred_shell_tangents = Vec::new();
-            for &edgeuse in &mapped {
+            for (done, &edgeuse) in mapped.iter().enumerate() {
                 kernel.check_cancelled(OP_EXTENDED)?;
+                // (not upstream: this pass's share of the offset's progress)
+                kernel.progress_step_of_part(0.6, 0.7, done, mapped.len());
                 let mut radial = required(eu::radial(original, edgeuse)?, OP_EXTENDED)?;
                 // (WR-346: mated across it above)
                 if self.radial_face_collapsed(original, radial)? {
@@ -982,8 +1010,10 @@ impl OffsetExecutive {
             // it out. A collapsed face that could not be bridged leaves the offset open:
             // refuse it rather than build a body with holes.
             if !self.collapsed_faces.is_empty() {
-                for &edgeuse in &mapped {
+                for (done, &edgeuse) in mapped.iter().enumerate() {
                     kernel.check_cancelled(OP_EXTENDED)?;
+                    // (not upstream: this pass's share of the offset's progress)
+                    kernel.progress_step_of_part(0.7, 0.8, done, mapped.len());
                     let Some(radial) = eu::radial(original, edgeuse)? else {
                         continue;
                     };
@@ -1030,8 +1060,12 @@ impl OffsetExecutive {
             // (BuildOffsetOfVertex: a strut vertex with one arc to blend), a face of its whole
             // surface the merge joins to the offset face along the circle.
             if kernel.fixes.offset_point_vertex_caps {
-                for vertex in bp1::vertices(original, None)? {
+                let vertices = bp1::vertices(original, None)?;
+                let vertex_count = vertices.len();
+                for (done, vertex) in vertices.into_iter().enumerate() {
                     kernel.check_cancelled(OP_EXTENDED)?;
+                    // (not upstream: this pass's share of the offset's progress)
+                    kernel.progress_step_of_part(0.8, 0.85, done, vertex_count);
                     if crate::topology::vertex::edges(original, vertex, None)?.len() != 1 {
                         continue;
                     }
@@ -1085,8 +1119,10 @@ impl OffsetExecutive {
             }
 
             if self.create_offset_solid() {
-                for &edgeuse in &mapped {
+                for (done, &edgeuse) in mapped.iter().enumerate() {
                     kernel.check_cancelled(OP_EXTENDED)?;
+                    // (not upstream: this pass's share of the offset's progress)
+                    kernel.progress_step_of_part(0.85, 0.9, done, mapped.len());
                     let edge = required(eu::edge(original, edgeuse)?, OP_EXTENDED)?;
                     if eu::edge_is_lamina(original, edge)? {
                         // SE, not SER, upstream: propagate Unported, ignore other errors.
