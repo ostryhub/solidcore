@@ -544,26 +544,7 @@ pub fn grow_planar_limit(body: &Body, face: FaceId, distance: f64) -> Result<Bod
 
 /// Stitches selected finite trimming sheets while retaining each source's own native attributes.
 pub fn stitch_limit_sheets(parts: &[&Body]) -> Result<Body> {
-    use solidcore::topology::brep::p2::copy_source_ref;
-    use solidcore::topology::brep::p3::merge_brep;
-    let [first, rest @ ..] = parts else {
-        return Err(Error::Argument);
-    };
-    let operands: Vec<_> = parts.iter().map(|part| ("limit", *part)).collect();
-    let (merged, tolerance) = run_on("stitch_limit_sheets", &operands, |kernel| {
-        crate::session::seed_command(kernel);
-        let mut merged = brep_copy(kernel, &first.lock())?;
-        let mut tolerance = merged.tolerance();
-        for part in rest {
-            let source = part.lock();
-            tolerance = tolerance.max(source.tolerance());
-            with_kernel_callbacks(kernel, &mut merged, |k, b, env| {
-                merge_brep(k, env, b, &source, &copy_source_ref, None, None, false)
-            })?;
-        }
-        merged.refresh_cached_topology();
-        Ok(Ok((Body::new(merged), tolerance)))
-    })??;
+    let (merged, tolerance) = crate::stitch::gather_bodies(parts)?;
     let (sheet, closed) = crate::stitch::stitch(merged, tolerance.max(1e-8))?;
     if closed {
         return Err(Error::NotSolid);

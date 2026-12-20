@@ -49,6 +49,44 @@ use crate::{Error, Result};
 
 type Out<T> = std::result::Result<T, Error>;
 
+/// Copies of the parts' faces gathered into one body, unsewn, with the largest of their
+/// tolerances; the parts are kept.
+///
+/// # Errors
+/// [`Error::Argument`] for no parts; the kernel's status.
+pub fn gather_bodies(parts: &[&Body]) -> Result<(Body, f64)> {
+    use solidcore::topology::brep::p2::copy_source_ref;
+    use solidcore::topology::brep::p3::merge_brep;
+    let [first, rest @ ..] = parts else {
+        return Err(Error::Argument);
+    };
+    let operands: Vec<_> = parts.iter().map(|part| ("part", *part)).collect();
+    crate::session::run_on("gather_bodies", &operands, |kernel| {
+        crate::session::seed_command(kernel);
+        let mut merged = brep_copy(kernel, &first.lock())?;
+        let mut tolerance = merged.tolerance();
+        for part in rest {
+            let source = part.lock();
+            tolerance = tolerance.max(source.tolerance());
+            with_kernel_callbacks(kernel, &mut merged, |k, b, env| {
+                merge_brep(k, env, b, &source, &copy_source_ref, None, None, false)
+            })?;
+        }
+        merged.refresh_cached_topology();
+        Ok(Ok((Body::new(merged), tolerance)))
+    })?
+}
+
+/// The parts' faces gathered into one body ([`gather_bodies`]) and stitched at `tolerance`
+/// ([`stitch`]); the parts are kept.
+///
+/// # Errors
+/// As [`gather_bodies`] and [`stitch`].
+pub fn stitch_bodies(parts: &[&Body], tolerance: f64) -> Result<(Body, bool)> {
+    let (merged, _) = gather_bodies(parts)?;
+    stitch(merged, tolerance)
+}
+
 /// `body`'s faces sewn along the vertices and edges that coincide within `tolerance` (finite,
 /// positive), then oriented; with whether the result is a closed solid (no lamina edge left and
 /// a manifold solid).
